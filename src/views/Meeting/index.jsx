@@ -1,10 +1,16 @@
 /** @jsxImportSource @emotion/react */
-import { useRef, useState, useEffect } from 'react';
-import { Canvas } from '@react-three/fiber'
-import { useGLTF } from '@react-three/drei'
-import useOctree from './useOctree'
-import Stage, { OFFICE_COLLIDER_URL, SCENE_GROUND_OFFSET, SCENE_SCALE } from './Stage'
-import LocalParticipant from './LocalParticipant'
+import { useRef, useState, useEffect, useCallback } from 'react';
+import { Canvas } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
+import useOctree from './useOctree';
+import Stage, {
+  OFFICE_COLLIDER_URL,
+  SCENE_GROUND_OFFSET,
+  SCENE_SCALE,
+  TV_CONFIG,
+} from './Stage';
+import VirtualTV from './VirtualTV';
+import LocalParticipant from './LocalParticipant';
 import RemoteParticipant from './RemoteParticipant';
 import calculateDistances from '../../helpers/calculateDistances';
 import HUD from './HUD';
@@ -13,65 +19,239 @@ import Videos from './Videos';
 const VOLUME_DISTANCE_CUTOFF = 15;
 const MIN_VOLUME = 0.05;
 
-const Meeting = ({ participants, setParticipants  }) => {
-    const gltf = useGLTF(OFFICE_COLLIDER_URL)
+const Meeting = ({ participants, setParticipants, screenShare, setScreenShare }) => {
+    const gltf = useGLTF(OFFICE_COLLIDER_URL);
     const octree = useOctree(gltf.scene, {
       position: [0, SCENE_GROUND_OFFSET, 0],
       rotation: [Math.PI, 0, 0],
       scale: SCENE_SCALE,
-    })
+      safetyFloor: { y: 0, width: 14, depth: 14, centerX: 0, centerZ: -3 },
+    });
+
     const videos = useRef(null);
     const [cursorLocked, setCursorLocked] = useState(true);
-    const localParticipant = participants.filter(p => p.isLocal)[0]
-    const remoteParticipants = participants.filter(p => !p.isLocal)
+    const [isNearTV, setIsNearTV] = useState(false);
+    const [tvDistance, setTvDistance] = useState(Infinity);
+    const isNearTVRef = useRef(false);
+    const lastTvDistRef = useRef(Infinity);
+    const previewScreenStreamRef = useRef(null);
 
-    const getParticipantVideo = id => {
+    const localParticipant = participants.find((p) => p.isLocal) || null;
+    const remoteParticipants = participants.filter((p) => !p.isLocal);
+
+    const getParticipantVideo = useCallback((id) => {
       if (!id) return null;
       return videos?.current?.querySelector(`#${CSS.escape(id)} video`) ?? null;
-    }
+    }, []);
 
-    useEffect(() => {
+    const updateAudioVolumes = useCallback(() => {
       if (!localParticipant) return;
-      const distances = calculateDistances(localParticipant, remoteParticipants)
-      distances.forEach(d => {
+      const distances = calculateDistances(localParticipant, remoteParticipants);
+      distances.forEach((d) => {
         const video = getParticipantVideo(d.id);
-        if (video) {
+        if (video && Number.isFinite(d.distance)) {
           video.volume = Math.min(Math.max((VOLUME_DISTANCE_CUTOFF - d.distance) / 10, MIN_VOLUME), 1);
         }
-      })
-    }, [localParticipant, remoteParticipants])
+      });
+    }, [localParticipant, remoteParticipants, getParticipantVideo]);
 
-    const handleMove = (coordinates) => {
+    useEffect(() => {
+      updateAudioVolumes();
+    }, [updateAudioVolumes]);
+
+    const handleMove = useCallback((coordinates) => {
       if (!localParticipant) return;
-      const message = `m${localParticipant.id},${coordinates.position.join(',')},${coordinates.rotation.join(',')}`
-      setParticipants(prevParticipants => {
-        return prevParticipants?.map(p => {
-          if (p.id ===localParticipant.id) {
+      const message = `m${localParticipant.id},${coordinates.position.join(',')},${coordinates.rotation.join(',')}`;
+      setParticipants((prevParticipants) => {
+        return prevParticipants?.map((p) => {
+          if (p.id === localParticipant.id) {
             p.position = coordinates.position;
             p.rotation = coordinates.rotation;
           }
           return p;
-        })
-      })
+        });
+      });
       localParticipant.broadcast(message);
-    }
+    }, [localParticipant, setParticipants]);
+
+    const handleCameraUpdate = useCallback((cameraPos) => {
+      const dx = cameraPos.x - TV_CONFIG.position[0];
+      const dz = cameraPos.z - TV_CONFIG.position[2];
+      const horizDist = Math.hypot(dx, dz);
+      // Perpendicular distance in front of the TV wall and lateral offset along the TV
+      const perpDist = dx * TV_CONFIG.normal[0] + dz * TV_CONFIG.normal[2];
+      const lateralOffset = Math.abs(dx * TV_CONFIG.tangent[0] + dz * TV_CONFIG.tangent[2]);
+      const near =
+        perpDist > 0.1 &&
+        perpDist <= TV_CONFIG.proximityPerpDistance &&
+        lateralOffset <= TV_CONFIG.proximityLateralHalfWidth;
+
+      if (near !== isNearTVRef.current) {
+        isNearTVRef.current = near;
+        setIsNearTV(near);
+      }
+      if (Math.abs(horizDist - lastTvDistRef.current) > 0.15) {
+        lastTvDistRef.current = horizDist;
+        setTvDistance(horizDist);
+      }
+    }, []);
+
+    const stopLocalScreenShare = useCallback(() => {
+      if (localParticipant) {
+        localParticipant.stopScreenShare();
+      }
+      if (previewScreenStreamRef.current) {
+        previewScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+        previewScreenStreamRef.current = null;
+      }
+      setScreenShare?.((prev) => (prev?.isLocal ? null : prev));
+    }, [localParticipant, setScreenShare]);
+
+    const startLocalScreenShare = useCallback(async () => {
+      if (!navigator.mediaDevices?.getDisplayMedia) {
+        alert('Screen sharing is not supported in this browser.');
+        return;
+      }
+
+      // Release pointer lock so the user can interact with the browser's screen picker
+      if (document.pointerLockElement && document.exitPointerLock) {
+        try {
+          document.exitPointerLock();
+        } catch (_) {}
+      }
+
+      let displayStream = null;
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            cursor: 'always',
+            frameRate: { ideal: 30, max: 60 },
+          },
+          audio: true,
+        });
+      } catch (err) {
+        // Fallback if audio capture isn't supported; silently ignore user cancellation
+        if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
+          return;
+        }
+        try {
+          displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        } catch (fallbackErr) {
+          if (fallbackErr?.name !== 'NotAllowedError' && fallbackErr?.name !== 'AbortError') {
+            console.error('Failed to capture screen:', fallbackErr);
+          }
+          return;
+        }
+      }
+
+      if (!displayStream) return;
+
+      const videoTrack = displayStream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          stopLocalScreenShare();
+        };
+      }
+
+      if (localParticipant) {
+        localParticipant.startScreenShare(displayStream);
+      } else {
+        // Support solo testing in ?preview mode without PeerJS
+        if (previewScreenStreamRef.current) {
+          previewScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+        previewScreenStreamRef.current = displayStream;
+        setScreenShare?.({
+          stream: displayStream,
+          sharerId: 'local-preview',
+          isLocal: true,
+        });
+      }
+    }, [localParticipant, setScreenShare, stopLocalScreenShare]);
+
+    const handleToggleScreenShare = useCallback(() => {
+      if (screenShare?.isLocal) {
+        stopLocalScreenShare();
+      } else {
+        startLocalScreenShare();
+      }
+    }, [screenShare, startLocalScreenShare, stopLocalScreenShare]);
+
+    // Hotkey [E] to start sharing when near the TV, or stop sharing from anywhere
+    useEffect(() => {
+      const onKeyDown = (event) => {
+        if (event.repeat) return;
+        const tag = event.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return;
+        if (event.code === 'KeyE') {
+          if (screenShare?.isLocal || isNearTVRef.current) {
+            event.preventDefault();
+            handleToggleScreenShare();
+          }
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [screenShare, handleToggleScreenShare]);
+
+    // Clean up local screen share on unmount
+    useEffect(() => {
+      return () => {
+        if (previewScreenStreamRef.current) {
+          previewScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+          previewScreenStreamRef.current = null;
+        }
+        localParticipant?.stopScreenShare();
+      };
+    }, [localParticipant]);
 
     return (
       <>
-        <Canvas shadows dpr={[1, 2]}>
+        <Canvas
+          shadows
+          dpr={[1.5, 2]}
+          gl={{ antialias: true, powerPreference: 'high-performance' }}
+        >
           <Stage />
-          {remoteParticipants.map(p => {
+          <VirtualTV
+            screenStream={screenShare?.stream ?? null}
+            isLocalShare={!!screenShare?.isLocal}
+            isNearTV={isNearTV}
+            viewerDistance={tvDistance}
+          />
+          {remoteParticipants.map((p) => {
             const video = getParticipantVideo(p.id);
-            return <RemoteParticipant video={video} key={p.id} position={p.position} rotation={p.rotation} />
+            return (
+              <RemoteParticipant
+                video={video}
+                key={p.id}
+                position={p.position}
+                rotation={p.rotation}
+              />
+            );
           })}
-          <LocalParticipant cursorLocked={cursorLocked} onMove={handleMove} onLock={() => setCursorLocked(true)} onUnlock={() => setCursorLocked(false)} octree={octree} />
+          <LocalParticipant
+            cursorLocked={cursorLocked}
+            onMove={handleMove}
+            onCameraUpdate={handleCameraUpdate}
+            onLock={() => setCursorLocked(true)}
+            onUnlock={() => setCursorLocked(false)}
+            octree={octree}
+          />
         </Canvas>
         <div ref={videos}>
-          <Videos streams={remoteParticipants} />
+          <Videos streams={remoteParticipants} onResumePlayback={updateAudioVolumes} />
         </div>
-        <HUD participants={remoteParticipants.length + 1} cursorLocked={cursorLocked} />
+        <HUD
+          participants={remoteParticipants.length + 1}
+          cursorLocked={cursorLocked}
+          isNearTV={isNearTV}
+          isLocalScreenSharing={!!screenShare?.isLocal}
+          isRemoteScreenSharing={!!screenShare && !screenShare.isLocal}
+          onToggleScreenShare={handleToggleScreenShare}
+        />
       </>
-    )
-}
+    );
+};
 
 export default Meeting;

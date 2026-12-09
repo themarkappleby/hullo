@@ -18,6 +18,7 @@ import MeshPeer from './MeshPeer';
 const HOST_CONNECT_TIMEOUT_MS = 4000;
 const FAILOVER_RETRY_DELAY_MS = 1000;
 const MAX_REJOIN_ATTEMPTS = 15;
+const ICE_DISCONNECT_GRACE_MS = 5000;
 
 export default class Meeting {
     id = null; // The meeting ID
@@ -28,10 +29,11 @@ export default class Meeting {
     _rejoinAttempts = 0;
     _retryTimer = null;
     _connectTimeout = null;
+    _iceTimers = new Map();
 
     constructor(meetingId) {
         this.id = meetingId;
-        this._registerUnloadCleanup();
+        this._registerLifecycleHandlers();
         this._joinMeeting.call(this, meetingId);
     }
 
@@ -47,7 +49,7 @@ export default class Meeting {
         })
     }
 
-    _registerUnloadCleanup() {
+    _registerLifecycleHandlers() {
         if (typeof window === 'undefined' || !window.addEventListener) return;
         const cleanup = () => {
             this._clearTimers();
@@ -55,8 +57,46 @@ export default class Meeting {
                 this.self.destroy();
             }
         };
+        const onPageHide = (event) => {
+            // Preserve connection if browser is placing the page in bfcache
+            if (!event.persisted) {
+                cleanup();
+            }
+        };
+        const ensureSignalingConnected = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (this.self && !this.self.destroyed && this.self.disconnected) {
+                try {
+                    this.self.reconnect();
+                } catch (err) {
+                    console.warn('PeerJS signaling reconnect failed:', err);
+                }
+            }
+        };
+
         window.addEventListener('beforeunload', cleanup);
-        window.addEventListener('pagehide', cleanup);
+        window.addEventListener('pagehide', onPageHide);
+        window.addEventListener('focus', ensureSignalingConnected);
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', ensureSignalingConnected);
+        }
+    }
+
+    _attachSignalingReconnect(peer) {
+        peer.on('disconnected', () => {
+            if (this.self !== peer || peer.destroyed) return;
+            // Background tabs can lose the signaling WebSocket; reconnect automatically
+            // without tearing down active WebRTC media/data connections.
+            setTimeout(() => {
+                if (this.self === peer && !peer.destroyed && peer.disconnected) {
+                    try {
+                        peer.reconnect();
+                    } catch (err) {
+                        console.warn('PeerJS signaling auto-reconnect failed:', err);
+                    }
+                }
+            }, 500);
+        });
     }
 
     _clearTimers() {
@@ -68,6 +108,8 @@ export default class Meeting {
             clearTimeout(this._connectTimeout);
             this._connectTimeout = null;
         }
+        this._iceTimers.forEach(timer => clearTimeout(timer));
+        this._iceTimers.clear();
     }
 
     _scheduleRejoin(delayMs) {
@@ -88,12 +130,15 @@ export default class Meeting {
         this._clearTimers();
         const hostAttemptPeer = new MeshPeer(meetingId);
         this.self = hostAttemptPeer;
+        this._attachSignalingReconnect(hostAttemptPeer);
         this._initConnectionListener(hostAttemptPeer);
         hostAttemptPeer.on('open', () => {
             if (this.self !== hostAttemptPeer) return;
             this._rejoining = false;
             this._rejoinAttempts = 0;
-            this.members.push(hostAttemptPeer);
+            if (!this.members.includes(hostAttemptPeer)) {
+                this.members.push(hostAttemptPeer);
+            }
             this._eventListeners.forEach(({event, callback}) => {
                 if (event === 'open') callback(this);
             })
@@ -104,6 +149,7 @@ export default class Meeting {
                 hostAttemptPeer.destroy();
                 const guestPeer = new MeshPeer();
                 this.self = guestPeer;
+                this._attachSignalingReconnect(guestPeer);
                 let hostConnected = false;
 
                 const retryGuestConnect = () => {
@@ -116,7 +162,9 @@ export default class Meeting {
 
                 guestPeer.on('open', () => {
                     if (this.self !== guestPeer) return;
-                    this.members.push(guestPeer);
+                    if (!this.members.includes(guestPeer)) {
+                        this.members.push(guestPeer);
+                    }
                     this._eventListeners.forEach(({event, callback}) => {
                         if (event === 'open') callback(this);
                     })
@@ -184,7 +232,16 @@ export default class Meeting {
         })
 
         let disconnectHandled = false;
+        const clearIceTimer = () => {
+            const timer = this._iceTimers.get(connection);
+            if (timer) {
+                clearTimeout(timer);
+                this._iceTimers.delete(connection);
+            }
+        };
+
         const handleDisconnect = () => {
+            clearIceTimer();
             if (disconnectHandled || this.self !== ownerPeer) return;
             disconnectHandled = true;
             if (connection.peer === this.id) {
@@ -211,8 +268,23 @@ export default class Meeting {
 
         connection.on('close', handleDisconnect);
         connection.on('iceStateChanged', state => {
-            if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+            if (state === 'connected' || state === 'completed') {
+                clearIceTimer();
+            } else if (state === 'failed' || state === 'closed') {
                 handleDisconnect();
+            } else if (state === 'disconnected') {
+                // 'disconnected' is often transient during tab/app switches; allow brief recovery
+                // before tearing down the peer connection.
+                if (!this._iceTimers.has(connection)) {
+                    const timer = setTimeout(() => {
+                        this._iceTimers.delete(connection);
+                        const currentState = connection.peerConnection?.iceConnectionState;
+                        if (!currentState || currentState === 'disconnected' || currentState === 'failed' || currentState === 'closed') {
+                            handleDisconnect();
+                        }
+                    }, ICE_DISCONNECT_GRACE_MS);
+                    this._iceTimers.set(connection, timer);
+                }
             }
         });
     }

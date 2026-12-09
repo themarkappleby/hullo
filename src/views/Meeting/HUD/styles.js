@@ -47,9 +47,71 @@ const styles = {
         gap: 12px;
         transition: all 0.2s ease-in-out;
         bottom: -100px;
+        pointer-events: none;
+        white-space: nowrap;
         &.show {
             bottom: 50px;
         }
+    `,
+    tvPrompt: css`
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 18px;
+        background: rgba(24, 24, 27, 0.92);
+        color: #fafafa;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        min-height: 54px;
+        padding: 10px 22px;
+        border-radius: 999px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        transition: all 0.2s ease-in-out;
+        top: -90px;
+        z-index: 5;
+        pointer-events: auto;
+        white-space: nowrap;
+        &.show {
+            top: 28px;
+        }
+    `,
+    tvActionButton: css`
+        background: #38bdf8;
+        color: #09090b;
+        border: none;
+        border-radius: 999px;
+        padding: 7px 14px;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: opacity 0.15s ease;
+        &:hover {
+            opacity: 0.9;
+        }
+        &.stop {
+            background: #ef4444;
+            color: white;
+        }
+    `,
+    tvKey: css`
+        padding: 4px 10px;
+        border: 1px solid rgba(255, 255, 255, 0.4);
+        border-radius: 7px;
+        font-family: monospace;
+        font-weight: 700;
+        background: rgba(255, 255, 255, 0.12);
+        color: white;
+    `,
+    liveDot: css`
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #22c55e;
+        box-shadow: 0 0 8px #22c55e;
+        flex-shrink: 0;
     `,
     key: css`
         padding: 10px;

@@ -2,7 +2,14 @@
 import { memo, useState, useEffect } from 'react';
 import styles from './styles';
 
-const HUD = memo(function HUD({ participants, cursorLocked }) {
+const HUD = memo(function HUD({
+    participants,
+    cursorLocked,
+    isNearTV = false,
+    isLocalScreenSharing = false,
+    isRemoteScreenSharing = false,
+    onToggleScreenShare,
+}) {
     const [showCursorLockTarget, setShowCursorLockTarget] = useState(false);
     const [showWToast, setShowWToast] = useState(false);
     const [showEscToast, setShowEscToast] = useState(false);
@@ -10,8 +17,8 @@ const HUD = memo(function HUD({ participants, cursorLocked }) {
 
     useEffect(() => {
         let wPressed = false;
-        window.addEventListener('keydown', ev => {
-            if (ev.key === 'w') {
+        const onKeyDown = (ev) => {
+            if (ev.key === 'w' || ev.key === 'W') {
                 if (!wPressed) {
                     setTimeout(() => {
                         setShowEscToast(true);
@@ -23,13 +30,18 @@ const HUD = memo(function HUD({ participants, cursorLocked }) {
                 setShowWToast(false);
                 wPressed = true;
             }
-        })
-        setTimeout(() => {
+        };
+        window.addEventListener('keydown', onKeyDown);
+        const wTimer = setTimeout(() => {
             if (!wPressed) {
                 setShowWToast(true);
             }
         }, 1500);
-    }, [])
+        return () => {
+            window.removeEventListener('keydown', onKeyDown);
+            clearTimeout(wTimer);
+        };
+    }, []);
 
     useEffect(() => {
         if (cursorLocked) {
@@ -40,19 +52,63 @@ const HUD = memo(function HUD({ participants, cursorLocked }) {
                 setShowEscToast(false);
                 setTimeout(() => {
                     setShowShareToast(true);
-                }, 500)
+                }, 500);
             } else {
                 setShowShareToast(true);
             }
-            setTimeout(() => {
+            const lockTimer = setTimeout(() => {
                 setShowCursorLockTarget(true);
             }, 1200);
+            return () => clearTimeout(lockTimer);
         }
-    }, [cursorLocked])
+    }, [cursorLocked]);
+
+    const showTVPrompt = isNearTV || isLocalScreenSharing;
+
+    const handleButtonClick = (e) => {
+        e.stopPropagation();
+        onToggleScreenShare?.();
+    };
 
     return (
         <div css={styles.hud} className={!cursorLocked ? 'paused' : ''}>
             <div className="cursorLockTarget" style={{display: showCursorLockTarget ? 'block' : 'none'}} />
+
+            <div css={styles.tvPrompt} className={showTVPrompt ? 'show' : ''}>
+                {isLocalScreenSharing ? (
+                    <>
+                        <span css={styles.liveDot} />
+                        <span>Sharing your screen on the TV</span>
+                        <span css={styles.tvKey}>E</span>
+                        {!cursorLocked && (
+                            <button
+                                type="button"
+                                css={styles.tvActionButton}
+                                className="stop"
+                                onClick={handleButtonClick}
+                            >
+                                Stop Sharing
+                            </button>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <span>{isRemoteScreenSharing ? 'TV is live · Press' : 'Press'}</span>
+                        <span css={styles.tvKey}>E</span>
+                        <span>{isRemoteScreenSharing ? 'to share your screen instead' : 'to share your screen on the TV'}</span>
+                        {!cursorLocked && (
+                            <button
+                                type="button"
+                                css={styles.tvActionButton}
+                                onClick={handleButtonClick}
+                            >
+                                Share Screen
+                            </button>
+                        )}
+                    </>
+                )}
+            </div>
+
             <div css={styles.toast} className={showWToast ? 'show' : 'hide'}>
                 <div>Press</div>
                 <div css={styles.key}>w</div>
@@ -67,7 +123,7 @@ const HUD = memo(function HUD({ participants, cursorLocked }) {
                 <div>Share URL to invite participants</div>
             </div>
         </div>
-    )
+    );
 });
 
 export default HUD;

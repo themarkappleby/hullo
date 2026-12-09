@@ -1,10 +1,22 @@
 import { Suspense } from 'react';
-import { Splat } from '@react-three/drei';
+import OfficeSplat from './OfficeSplat';
 
 export const OFFICE_SPLAT_URL = '/models/office.splat';
 export const OFFICE_COLLIDER_URL = '/models/office-collider.glb';
 export const SCENE_SCALE = 1.1314163;
 export const SCENE_GROUND_OFFSET = 1.375;
+
+// Verified placement of the wall-mounted TV on the SE wall of office.splat
+export const TV_CONFIG = {
+  position: [0.9515, 1.565, 0.3949],
+  rotation: [0, -2.24449, 0],
+  normal: [-0.7815, 0, -0.6239],
+  tangent: [-0.6239, 0, 0.7815],
+  width: 2.17,
+  height: 1.21,
+  proximityPerpDistance: 1.65,
+  proximityLateralHalfWidth: 1.35,
+};
 
 export default function Stage() {
   return (
@@ -16,11 +28,12 @@ export default function Stage() {
         position={[10, 15, 10]}
       />
       <Suspense fallback={null}>
-        <Splat
+        <OfficeSplat
           src={OFFICE_SPLAT_URL}
           position={[0, SCENE_GROUND_OFFSET, 0]}
           scale={SCENE_SCALE}
-          chunkSize={25000}
+          chunkSize={50000}
+          blurFloor={0.12}
         />
       </Suspense>
     </>

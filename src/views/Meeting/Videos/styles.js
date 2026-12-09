@@ -2,22 +2,25 @@ import { css } from '@emotion/react'
 
 const styles = {
     videos: css`
-        position: absolute;
-        top: 0;
-        right: 0;
-        width: 200px;
-        background: grey;
-        display: none;
+        position: fixed;
+        top: -9999px;
+        left: -9999px;
+        width: 1px;
+        height: 1px;
+        opacity: 0.001;
+        overflow: hidden;
+        pointer-events: none;
         & > div {
             position: relative;
-            width: 100%;
-            aspect-ratio: 3 / 4;
+            width: 1px;
+            height: 1px;
             video {
                 background: black;
                 position: absolute;
                 top: 0;
                 left: 0;
-                width: 100%;
+                width: 1px;
+                height: 1px;
             }
         }
     `,
