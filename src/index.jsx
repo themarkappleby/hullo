@@ -1,11 +1,10 @@
-import { StrictMode, Suspense, useState, useEffect, useRef } from 'react'
+import { StrictMode, Suspense, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import Landing from './views/Landing';
 import Meeting from './views/Meeting';
 import Spinner from './components/Spinner';
-import setQueryParam from './helpers/setQueryParam';
-import Participant from './participant';
+import HulloParticipant from './HulloParticipant';
 
 const PERMISSIONS_MSG = 'To participate in a meeting, please allow camera and microphone access.'
 const DEFAULT_POSITION = [-0.06727645665744926, 1.4985016584396327, -0.06728071925570354]
@@ -31,9 +30,9 @@ const App = () => {
     });
   };
 
-  const initLocalParticipant = (participant, stream) => {
+  const initLocalParticipant = (participant, mediaStream) => {
     participant.isLocal = true;
-    participant.stream = stream;
+    participant.stream = mediaStream;
     participant.position = [0,0,0];
     participant.rotation = [0,0,0];
   }
@@ -54,20 +53,23 @@ const App = () => {
     });
   }
 
+  const registerParticipantEvents = (participant) => {
+    participant.on('stream', addParticipant);
+    participant.on('stream_inactive', removeParticipant);
+    participant.on('recieve_location_data', handleIncomingLocationData);
+  }
+
   const startMeeting = () => {
     if (stream) {
       setLoading(true);
-      const participant = new Participant(stream);
+      const participant = new HulloParticipant(stream);
       initLocalParticipant(participant, stream);
-      setParticipants([...participants, participant]);
+      setParticipants([participant]);
+      registerParticipantEvents(participant);
       participant.initPeer().then(() => {
-        setQueryParam({'id': participant.id.replace('hullo-', '')})
         setInMeeting(true);
         setLoading(false);
       })
-      participant.on('stream', addParticipant);
-      participant.on('stream_inactive', removeParticipant);
-      participant.on('recieve_location_data', handleIncomingLocationData);
     } else {
       alert(PERMISSIONS_MSG);
     }
@@ -75,17 +77,15 @@ const App = () => {
 
   const joinMeeting = (meetingCode) => {
     if (stream) {
-      const participant = new Participant(stream);
+      setLoading(true);
+      const participant = new HulloParticipant(stream, meetingCode);
       initLocalParticipant(participant, stream);
-      setParticipants([...participants, participant]);
+      setParticipants([participant]);
+      registerParticipantEvents(participant);
       participant.initPeer().then(() => {
-        participant.connect(`hullo-${meetingCode}`)
-        setQueryParam({'id': participant.id.replace('hullo-', '')})
-      });
-      participant.on('stream', addParticipant);
-      participant.on('stream_inactive', removeParticipant);
-      participant.on('recieve_location_data', handleIncomingLocationData);
-      setInMeeting(true);
+        setInMeeting(true);
+        setLoading(false);
+      })
     } else {
       alert(PERMISSIONS_MSG);
     }
@@ -96,7 +96,7 @@ const App = () => {
   } else if (inMeeting) {
     return <Meeting participants={participants} setParticipants={setParticipants} />
   } else {
-    return <Landing onStart={startMeeting} onJoin={joinMeeting} onStream={stream => setStream(stream)} />
+    return <Landing onStart={startMeeting} onJoin={joinMeeting} onStream={mediaStream => setStream(mediaStream)} />
   }
 }
 
