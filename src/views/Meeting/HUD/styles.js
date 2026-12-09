@@ -9,11 +9,13 @@ const styles = {
         height: 100%;
         z-index: 999;
         overflow: hidden;
+        pointer-events: none;
         &.paused {
             background: rgba(0,0,0,0.4);
+            pointer-events: auto;
             &:before {
                 display: block;
-                content: "Click to resume";
+                content: "Click to look around";
                 position: absolute;
                 top: 50%;
                 left: 50%;
@@ -30,6 +32,8 @@ const styles = {
             left: 0;
             width: 100%;
             height: 100%;
+            pointer-events: auto;
+            cursor: pointer;
         }
     `,
     toast: css`

@@ -30,13 +30,62 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
     });
 
     const videos = useRef(null);
-    const [cursorLocked, setCursorLocked] = useState(true);
+    const controlsRef = useRef(null);
+    const [cursorLocked, setCursorLocked] = useState(() => !!document.pointerLockElement);
     const [isNearTV, setIsNearTV] = useState(false);
     const [tvDistance, setTvDistance] = useState(Infinity);
     const isNearTVRef = useRef(false);
     const lastTvDistRef = useRef(Infinity);
     const previewScreenStreamRef = useRef(null);
     const cameraForwardRef = useRef(new Vector3());
+
+    // Keep cursorLocked synced with real browser pointer lock state,
+    // while allowing fallback drag-look mode if pointer lock is unavailable (e.g. Steam Deck Gamescope)
+    const fallbackActiveRef = useRef(false);
+
+    useEffect(() => {
+      const onPointerLockChange = () => {
+        const locked = !!document.pointerLockElement;
+        if (locked) {
+          fallbackActiveRef.current = false;
+          setCursorLocked(true);
+        } else if (!fallbackActiveRef.current) {
+          setCursorLocked(false);
+        }
+      };
+      const onPointerLockError = () => {
+        // If browser/OS refuses Pointer Lock, dismiss overlay and enable drag-look + WASD
+        fallbackActiveRef.current = true;
+        setCursorLocked(true);
+      };
+      document.addEventListener('pointerlockchange', onPointerLockChange);
+      document.addEventListener('pointerlockerror', onPointerLockError);
+      return () => {
+        document.removeEventListener('pointerlockchange', onPointerLockChange);
+        document.removeEventListener('pointerlockerror', onPointerLockError);
+      };
+    }, []);
+
+    const handleRequestLock = useCallback(() => {
+      if (document.pointerLockElement) {
+        setCursorLocked(true);
+        return;
+      }
+      try {
+        controlsRef.current?.lock();
+      } catch (_) {
+        fallbackActiveRef.current = true;
+        setCursorLocked(true);
+        return;
+      }
+      // If pointer lock silently fails to engage (e.g. Wayland/Gamescope), fall back to drag-look
+      setTimeout(() => {
+        if (!document.pointerLockElement) {
+          fallbackActiveRef.current = true;
+          setCursorLocked(true);
+        }
+      }, 250);
+    }, []);
 
     const localParticipant = participants.find((p) => p.isLocal) || null;
     const remoteParticipants = participants.filter((p) => !p.isLocal);
@@ -243,10 +292,16 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
           })}
           <LocalParticipant
             cursorLocked={cursorLocked}
+            controlsRef={controlsRef}
             onMove={handleMove}
             onCameraUpdate={handleCameraUpdate}
-            onLock={() => setCursorLocked(true)}
-            onUnlock={() => setCursorLocked(false)}
+            onLock={() => {
+              fallbackActiveRef.current = false;
+              setCursorLocked(true);
+            }}
+            onUnlock={() => {
+              if (!fallbackActiveRef.current) setCursorLocked(false);
+            }}
             octree={octree}
           />
         </Canvas>
@@ -259,6 +314,7 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
           isNearTV={isNearTV}
           isLocalScreenSharing={!!screenShare?.isLocal}
           isRemoteScreenSharing={!!screenShare && !screenShare.isLocal}
+          onRequestLock={handleRequestLock}
           onToggleScreenShare={handleToggleScreenShare}
         />
       </>

@@ -1,5 +1,5 @@
 /** @jsxImportSource @emotion/react */
-import { memo, useState, useEffect } from 'react';
+import { memo, useState, useEffect, useRef } from 'react';
 import styles from './styles';
 
 const HUD = memo(function HUD({
@@ -8,9 +8,13 @@ const HUD = memo(function HUD({
     isNearTV = false,
     isLocalScreenSharing = false,
     isRemoteScreenSharing = false,
+    onRequestLock,
     onToggleScreenShare,
 }) {
-    const [showCursorLockTarget, setShowCursorLockTarget] = useState(false);
+    // Allow immediate clicking when page first loads unlocked (e.g. ?preview mode),
+    // and only wait through Chrome's Esc re-lock cooldown after a real lock -> unlock.
+    const hadLockedRef = useRef(cursorLocked);
+    const [showCursorLockTarget, setShowCursorLockTarget] = useState(!cursorLocked);
     const [showWToast, setShowWToast] = useState(false);
     const [showEscToast, setShowEscToast] = useState(false);
     const [showShareToast, setShowShareToast] = useState(false);
@@ -45,6 +49,7 @@ const HUD = memo(function HUD({
 
     useEffect(() => {
         if (cursorLocked) {
+            hadLockedRef.current = true;
             setShowCursorLockTarget(false);
             setShowShareToast(false);
         } else {
@@ -55,6 +60,10 @@ const HUD = memo(function HUD({
                 }, 500);
             } else {
                 setShowShareToast(true);
+            }
+            if (!hadLockedRef.current) {
+                setShowCursorLockTarget(true);
+                return;
             }
             const lockTimer = setTimeout(() => {
                 setShowCursorLockTarget(true);
@@ -70,9 +79,17 @@ const HUD = memo(function HUD({
         onToggleScreenShare?.();
     };
 
+    const handleLockTargetClick = () => {
+        onRequestLock?.();
+    };
+
     return (
         <div css={styles.hud} className={!cursorLocked ? 'paused' : ''}>
-            <div className="cursorLockTarget" style={{display: showCursorLockTarget ? 'block' : 'none'}} />
+            <div
+                className="cursorLockTarget"
+                style={{display: showCursorLockTarget ? 'block' : 'none'}}
+                onClick={handleLockTargetClick}
+            />
 
             <div css={styles.tvPrompt} className={showTVPrompt ? 'show' : ''}>
                 {isLocalScreenSharing ? (

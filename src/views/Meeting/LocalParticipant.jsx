@@ -1,7 +1,7 @@
 import { useRef, useMemo, useEffect } from 'react'
 import { Capsule } from 'three/examples/jsm/math/Capsule.js'
-import { Vector3 } from 'three'
-import { useFrame } from '@react-three/fiber'
+import { Euler, Vector3 } from 'three'
+import { useFrame, useThree } from '@react-three/fiber'
 import useKeyboard from './useKeyboard'
 import { PointerLockControls } from '@react-three/drei'
 
@@ -15,12 +15,26 @@ const FRAME_STEPS = 5;
 const MOVE_EMIT_INTERVAL_MS = 33; // ~30 Hz max for network & React updates
 const POSITION_EPSILON = 0.002;
 const ROTATION_EPSILON = 0.002;
+const DRAG_LOOK_SENSITIVITY = 0.003;
+const MAX_PITCH = Math.PI / 2 - 0.05;
 
-export default function LocalParticipant({ octree, cursorLocked, onMove, onCameraUpdate, onLock, onUnlock }) {
+export default function LocalParticipant({
+  octree,
+  cursorLocked,
+  controlsRef,
+  onMove,
+  onCameraUpdate,
+  onLock,
+  onUnlock,
+}) {
+  const { camera, gl } = useThree()
   const playerOnFloor = useRef(true)
   const controlsEl = useRef(null)
   const playerVelocity = useMemo(() => new Vector3(), [])
   const playerDirection = useMemo(() => new Vector3(), [])
+  const dragEuler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
+  const isDraggingRef = useRef(false)
+  const lastPointerRef = useRef({ x: 0, y: 0 })
   const lastEmitTime = useRef(0)
   const lastEmitted = useRef(null)
   const capsule = useMemo(
@@ -30,105 +44,144 @@ export default function LocalParticipant({ octree, cursorLocked, onMove, onCamer
 
   const keyboardRef = useKeyboard()
 
+  // Expose PointerLockControls instance to parent (Meeting/HUD) for direct user-gesture locking
   useEffect(() => {
-    try {
-      controlsEl.current?.lock();
-    } catch (_) {
-      // Pointer lock may require a user gesture
+    if (controlsRef) {
+      controlsRef.current = controlsEl.current
     }
-  }, [])
+    return () => {
+      if (controlsRef) controlsRef.current = null
+    }
+  }, [controlsRef])
 
-  function getForwardVector(camera, playerDirection) {
-    camera.getWorldDirection(playerDirection)
-    playerDirection.y = 0
-    playerDirection.normalize()
-    return playerDirection
+  // Fallback click-and-drag camera look when pointer lock isn't active (e.g., Steam Deck Gamescope / trackpad)
+  useEffect(() => {
+    const domElement = gl.domElement
+    const onPointerDown = (e) => {
+      if (document.pointerLockElement) return
+      if (e.button !== 0) return
+      isDraggingRef.current = true
+      lastPointerRef.current = { x: e.clientX, y: e.clientY }
+    }
+    const onPointerMove = (e) => {
+      if (document.pointerLockElement || !isDraggingRef.current) return
+      const dx = e.clientX - lastPointerRef.current.x
+      const dy = e.clientY - lastPointerRef.current.y
+      lastPointerRef.current = { x: e.clientX, y: e.clientY }
+
+      dragEuler.setFromQuaternion(camera.quaternion)
+      dragEuler.y -= dx * DRAG_LOOK_SENSITIVITY
+      dragEuler.x -= dy * DRAG_LOOK_SENSITIVITY
+      dragEuler.x = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, dragEuler.x))
+      camera.quaternion.setFromEuler(dragEuler)
+    }
+    const onPointerUp = () => {
+      isDraggingRef.current = false
+    }
+
+    domElement.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('blur', onPointerUp)
+    return () => {
+      domElement.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('blur', onPointerUp)
+    }
+  }, [camera, gl, dragEuler])
+
+  function getForwardVector(cam, dir) {
+    cam.getWorldDirection(dir)
+    dir.y = 0
+    dir.normalize()
+    return dir
   }
 
-  function getSideVector(camera, playerDirection) {
-    camera.getWorldDirection(playerDirection)
-    playerDirection.y = 0
-    playerDirection.normalize()
-    playerDirection.cross(camera.up)
-    return playerDirection
+  function getSideVector(cam, dir) {
+    cam.getWorldDirection(dir)
+    dir.y = 0
+    dir.normalize()
+    dir.cross(cam.up)
+    return dir
   }
 
-  function controls(camera, delta, playerVelocity, playerOnFloor, playerDirection) {
-    const speedDelta = delta * (playerOnFloor ? 25 : 8)
+  function controls(cam, delta, vel, onFloor, dir) {
+    const speedDelta = delta * (onFloor ? 25 : 8)
     const keyboard = keyboardRef.current
     if (cursorLocked) {
       if (keyboard['KeyW'] || keyboard['ArrowUp']) {
-        playerVelocity.add(getForwardVector(camera, playerDirection).multiplyScalar(speedDelta));
+        vel.add(getForwardVector(cam, dir).multiplyScalar(speedDelta));
       }
       if (keyboard['KeyA'] || keyboard['ArrowLeft']) {
-        playerVelocity.add(getSideVector(camera, playerDirection).multiplyScalar(-speedDelta));
+        vel.add(getSideVector(cam, dir).multiplyScalar(-speedDelta));
       }
       if (keyboard['KeyS'] || keyboard['ArrowDown']) {
-        playerVelocity.add(getForwardVector(camera, playerDirection).multiplyScalar(-speedDelta));
+        vel.add(getForwardVector(cam, dir).multiplyScalar(-speedDelta));
       }
       if (keyboard['KeyD'] || keyboard['ArrowRight']) {
-        playerVelocity.add(getSideVector(camera, playerDirection).multiplyScalar(speedDelta));
+        vel.add(getSideVector(cam, dir).multiplyScalar(speedDelta));
       }
     }
   }
 
-  function updatePlayer(camera, delta, octree, capsule, playerVelocity, playerOnFloor) {
+  function updatePlayer(cam, delta, oct, cap, vel, onFloor) {
     let damping = Math.exp(-10 * delta) - 1
-    if (!playerOnFloor) {
-      playerVelocity.y -= GRAVITY * delta
+    if (!onFloor) {
+      vel.y -= GRAVITY * delta
       damping *= 0.1 // small air resistance
     }
-    playerVelocity.addScaledVector(playerVelocity, damping)
-    const deltaPosition = playerVelocity.clone().multiplyScalar(delta)
-    capsule.translate(deltaPosition)
-    playerOnFloor = playerCollisions(capsule, octree, playerVelocity)
-    camera.position.copy(capsule.end)
-    return playerOnFloor
+    vel.addScaledVector(vel, damping)
+    const deltaPosition = vel.clone().multiplyScalar(delta)
+    cap.translate(deltaPosition)
+    onFloor = playerCollisions(cap, oct, vel)
+    cam.position.copy(cap.end)
+    return onFloor
   }
 
-  function playerCollisions(capsule, octree, playerVelocity) {
-    const result = octree.capsuleIntersect(capsule)
-    let playerOnFloor = false
+  function playerCollisions(cap, oct, vel) {
+    const result = oct.capsuleIntersect(cap)
+    let onFloor = false
     if (result) {
-      playerOnFloor = result.normal.y > 0
-      if (!playerOnFloor) {
-        playerVelocity.addScaledVector(result.normal, -result.normal.dot(playerVelocity))
-      } else if (playerVelocity.y < 0) {
-        playerVelocity.y = 0
+      onFloor = result.normal.y > 0
+      if (!onFloor) {
+        vel.addScaledVector(result.normal, -result.normal.dot(vel))
+      } else if (vel.y < 0) {
+        vel.y = 0
       }
-      capsule.translate(result.normal.multiplyScalar(result.depth))
+      cap.translate(result.normal.multiplyScalar(result.depth))
     }
-    return playerOnFloor
+    return onFloor
   }
 
-  function teleportPlayerIfOob(camera, capsule, playerVelocity) {
-    if (capsule.start.y <= -3 || camera.position.y <= -3) {
-      playerVelocity.set(0, 0, 0)
-      capsule.start.set(SPAWN_X, SPAWN_Y, SPAWN_Z)
-      capsule.end.set(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z)
-      camera.position.copy(capsule.end)
-      camera.rotation.set(0, 0, 0)
+  function teleportPlayerIfOob(cam, cap, vel) {
+    if (cap.start.y <= -3 || cam.position.y <= -3) {
+      vel.set(0, 0, 0)
+      cap.start.set(SPAWN_X, SPAWN_Y, SPAWN_Z)
+      cap.end.set(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z)
+      cam.position.copy(cap.end)
+      cam.rotation.set(0, 0, 0)
     }
   }
 
-  useFrame(({ camera }, delta) => {
-    controls(camera, delta, playerVelocity, playerOnFloor.current, playerDirection)
+  useFrame(({ camera: activeCam }, delta) => {
+    controls(activeCam, delta, playerVelocity, playerOnFloor.current, playerDirection)
     const deltaSteps = Math.min(0.05, delta) / FRAME_STEPS
     for (let i = 0; i < FRAME_STEPS; i++) {
-      playerOnFloor.current = updatePlayer(camera, deltaSteps, octree, capsule, playerVelocity, playerOnFloor.current)
+      playerOnFloor.current = updatePlayer(activeCam, deltaSteps, octree, capsule, playerVelocity, playerOnFloor.current)
     }
-    teleportPlayerIfOob(camera, capsule, playerVelocity)
+    teleportPlayerIfOob(activeCam, capsule, playerVelocity)
 
-    onCameraUpdate?.(camera)
+    onCameraUpdate?.(activeCam)
 
     const now = performance.now()
     if (now - lastEmitTime.current >= MOVE_EMIT_INTERVAL_MS) {
-      const px = camera.position.x
-      const py = camera.position.y
-      const pz = camera.position.z
-      const rx = camera.rotation.x
-      const ry = camera.rotation.y
-      const rz = camera.rotation.z
+      const px = activeCam.position.x
+      const py = activeCam.position.y
+      const pz = activeCam.position.z
+      const rx = activeCam.rotation.x
+      const ry = activeCam.rotation.y
+      const rz = activeCam.rotation.z
       const prev = lastEmitted.current
       const changed =
         !prev ||
@@ -151,6 +204,6 @@ export default function LocalParticipant({ octree, cursorLocked, onMove, onCamer
   })
 
   return (
-    <PointerLockControls ref={controlsEl} onLock={onLock} onUnlock={onUnlock} selector=".cursorLockTarget" />
+    <PointerLockControls ref={controlsEl} onLock={onLock} onUnlock={onUnlock} selector="[data-pointer-lock-manual]" />
   )
 }
