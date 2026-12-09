@@ -7,8 +7,9 @@ export const SCENE_SCALE = 1.1314163;
 export const SCENE_GROUND_OFFSET = 1.375;
 
 // Verified placement of the wall-mounted TV on the SE wall of office.splat
+// Offset +4cm further forward along the inward normal (0.135m from wall) so it clears >99.5% of TV splats
 export const TV_CONFIG = {
-  position: [0.9515, 1.565, 0.3949],
+  position: [0.9202, 1.565, 0.3699],
   rotation: [0, -2.24449, 0],
   normal: [-0.7815, 0, -0.6239],
   tangent: [-0.6239, 0, 0.7815],
