@@ -1,5 +1,6 @@
 /** @jsxImportSource @emotion/react */
 import { useRef, useState, useEffect, useCallback } from 'react';
+import { Vector3 } from 'three';
 import { Canvas } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
 import useOctree from './useOctree';
@@ -35,6 +36,7 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
     const isNearTVRef = useRef(false);
     const lastTvDistRef = useRef(Infinity);
     const previewScreenStreamRef = useRef(null);
+    const cameraForwardRef = useRef(new Vector3());
 
     const localParticipant = participants.find((p) => p.isLocal) || null;
     const remoteParticipants = participants.filter((p) => !p.isLocal);
@@ -74,17 +76,26 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
       localParticipant.broadcast(message);
     }, [localParticipant, setParticipants]);
 
-    const handleCameraUpdate = useCallback((cameraPos) => {
+    const handleCameraUpdate = useCallback((camera) => {
+      const cameraPos = camera.position;
       const dx = cameraPos.x - TV_CONFIG.position[0];
       const dz = cameraPos.z - TV_CONFIG.position[2];
       const horizDist = Math.hypot(dx, dz);
       // Perpendicular distance in front of the TV wall and lateral offset along the TV
       const perpDist = dx * TV_CONFIG.normal[0] + dz * TV_CONFIG.normal[2];
       const lateralOffset = Math.abs(dx * TV_CONFIG.tangent[0] + dz * TV_CONFIG.tangent[2]);
+
+      camera.getWorldDirection(cameraForwardRef.current);
+      // Facing toward the TV means camera forward aligns with -TV_CONFIG.normal
+      const facingDot =
+        cameraForwardRef.current.x * -TV_CONFIG.normal[0] +
+        cameraForwardRef.current.z * -TV_CONFIG.normal[2];
+
+      const inFront = perpDist > 0.1 && lateralOffset <= TV_CONFIG.proximityLateralHalfWidth;
       const near =
-        perpDist > 0.1 &&
-        perpDist <= TV_CONFIG.proximityPerpDistance &&
-        lateralOffset <= TV_CONFIG.proximityLateralHalfWidth;
+        inFront &&
+        (perpDist <= TV_CONFIG.proximityCloseDistance ||
+          (perpDist <= TV_CONFIG.proximityPerpDistance && facingDot > 0.15));
 
       if (near !== isNearTVRef.current) {
         isNearTVRef.current = near;

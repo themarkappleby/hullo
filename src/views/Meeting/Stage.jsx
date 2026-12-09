@@ -14,8 +14,9 @@ export const TV_CONFIG = {
   tangent: [-0.6239, 0, 0.7815],
   width: 2.17,
   height: 1.21,
-  proximityPerpDistance: 1.65,
-  proximityLateralHalfWidth: 1.35,
+  proximityPerpDistance: 2.6,
+  proximityCloseDistance: 1.65,
+  proximityLateralHalfWidth: 1.85,
 };
 
 export default function Stage() {
@@ -32,8 +33,8 @@ export default function Stage() {
           src={OFFICE_SPLAT_URL}
           position={[0, SCENE_GROUND_OFFSET, 0]}
           scale={SCENE_SCALE}
-          chunkSize={50000}
-          blurFloor={0.12}
+          chunkSize={65536}
+          blurFloor={0.10}
         />
       </Suspense>
     </>

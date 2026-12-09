@@ -119,7 +119,7 @@ export default function LocalParticipant({ octree, cursorLocked, onMove, onCamer
     }
     teleportPlayerIfOob(camera, capsule, playerVelocity)
 
-    onCameraUpdate?.(camera.position)
+    onCameraUpdate?.(camera)
 
     const now = performance.now()
     if (now - lastEmitTime.current >= MOVE_EMIT_INTERVAL_MS) {

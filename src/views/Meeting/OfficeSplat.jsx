@@ -1,19 +1,22 @@
-import { useRef, useLayoutEffect, useEffect } from 'react';
+import { useRef, useLayoutEffect } from 'react';
 import * as THREE from 'three';
 import { extend, useThree, useLoader, useFrame } from '@react-three/fiber';
 import { shaderMaterial } from '@react-three/drei';
 
-// Improved Gaussian Splat material over drei's built-in <Splat>:
-// 1. Preserves raw 8-bit sRGB in the texture and decodes sRGB -> linear in full
-//    32-bit float in the fragment shader (avoiding 8-bit linear shadow crushing).
-// 2. Uses a tighter 2D EWA anti-aliasing blur floor (0.12 vs 0.30) for crisper edges.
-// 3. Relaxes small-splat culling in the sort worker to retain fine distant detail.
+// Improved Gaussian Splat renderer:
+// 1. Computes exact vertex count from the decompressed ArrayBuffer instead of
+//    HTTP Content-Length (fixing gzip-compressed CDNs like GitHub Pages that
+//    otherwise truncated the final 37% fine-detail splats and threw RangeError).
+// 2. Preserves raw 8-bit sRGB in the GPU texture and decodes sRGB -> linear in
+//    32-bit float in the fragment shader (no 8-bit linear shadow crushing).
+// 3. Uses a tighter 2D EWA anti-aliasing blur floor (0.10 vs 0.30) and relaxed
+//    worker culling to preserve sharp fine detail.
 const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
   {
     alphaTest: 0,
     viewport: /* @__PURE__ */ new THREE.Vector2(1920, 1080),
     focal: 1000.0,
-    blurFloor: 0.12,
+    blurFloor: 0.10,
     centerAndScaleTexture: null,
     covAndColorTexture: null,
   },
@@ -79,7 +82,7 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
       float mid = 0.5 * (diagonal1 + diagonal2);
       float radius = length(vec2((diagonal1 - diagonal2) / 2.0, offDiagonal));
       float lambda1 = mid + radius;
-      float lambda2 = max(mid - radius, 0.05);
+      float lambda2 = max(mid - radius, 0.04);
       vec2 diagonalVector = normalize(vec2(offDiagonal, lambda1 - diagonal1));
       vec2 v1 = min(sqrt(2.0 * lambda1), 1024.0) * diagonalVector;
       vec2 v2 = min(sqrt(2.0 * lambda2), 1024.0) * vec2(diagonalVector.y, -diagonalVector.x);
@@ -134,7 +137,8 @@ function createSortWorker(self) {
   let offset = 0;
 
   function sortSplats(view, hashed = false) {
-    const vertexCount = matrices.length / 16;
+    const vertexCount = Math.floor(offset / 16);
+    if (vertexCount <= 0) return new Uint32Array(0);
     const threshold = -0.00001;
     let maxDepth = -Infinity;
     let minDepth = Infinity;
@@ -180,12 +184,19 @@ function createSortWorker(self) {
 
   self.onmessage = (e) => {
     if (e.data.method === 'push') {
-      if (offset === 0) matrices = new Float32Array(e.data.length);
       const newMatrices = new Float32Array(e.data.matrices);
+      const needed = offset + newMatrices.length;
+      if (matrices === null) {
+        matrices = new Float32Array(Math.max(e.data.length || 0, needed));
+      } else if (needed > matrices.length) {
+        const grown = new Float32Array(Math.max(matrices.length * 2, needed));
+        grown.set(matrices.subarray(0, offset), 0);
+        matrices = grown;
+      }
       matrices.set(newMatrices, offset);
       offset += newMatrices.length;
     } else if (e.data.method === 'sort') {
-      if (matrices !== null) {
+      if (matrices !== null && offset > 0) {
         const indices = sortSplats(new Float32Array(e.data.view), e.data.hashed);
         self.postMessage({ indices, key: e.data.key }, [indices.buffer]);
       }
@@ -197,7 +208,7 @@ class SharpSplatLoader extends THREE.Loader {
   constructor(...args) {
     super(...args);
     this.gl = null;
-    this.chunkSize = 50000;
+    this.chunkSize = 65536;
   }
 
   load(url, onLoad, onProgress, onError) {
@@ -219,13 +230,12 @@ class SharpSplatLoader extends THREE.Loader {
       loaded: false,
       loadedVertexCount: 0,
       chunkSize: this.chunkSize,
-      totalDownloadBytes: 0,
+      rawBuffer: null,
       numVertices: 0,
       rowLength: 32,
       maxVertexes: 0,
       bufferTextureWidth: 0,
       bufferTextureHeight: 0,
-      stream: null,
       centerAndScaleData: null,
       covAndColorData: null,
       covAndColorTexture: null,
@@ -245,14 +255,12 @@ class SharpSplatLoader extends THREE.Loader {
 async function initSharedSplat(shared) {
   shared.manager.itemStart(shared.url);
   const response = await fetch(shared.url);
-  if (response.body === null) throw new Error('Failed to fetch splat file');
-  const contentLengthHeader = response.headers.get('Content-Length');
-  const totalDownloadBytes = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined;
-  if (totalDownloadBytes === undefined) throw new Error('Failed to get splat Content-Length');
+  if (!response.ok) throw new Error(`Failed to fetch splat file (${response.status})`);
 
-  shared.stream = response.body.getReader();
-  shared.totalDownloadBytes = totalDownloadBytes;
-  shared.numVertices = Math.floor(shared.totalDownloadBytes / shared.rowLength);
+  // Read the full decompressed ArrayBuffer so gzip/br Content-Length never truncates vertices
+  const rawBuffer = await response.arrayBuffer();
+  shared.rawBuffer = rawBuffer;
+  shared.numVertices = Math.floor(rawBuffer.byteLength / shared.rowLength);
 
   const context = shared.gl.getContext();
   const maxTextureSize = context.getParameter(context.MAX_TEXTURE_SIZE);
@@ -286,92 +294,38 @@ async function initSharedSplat(shared) {
   return shared;
 }
 
-async function lazyLoadSplat(shared) {
+async function uploadAllSplats(shared) {
   shared.loading = true;
-  let bytesDownloaded = 0;
-  let bytesProcessed = 0;
-  const chunks = [];
-  let lastReportedProgress = 0;
-  const lengthComputable = shared.totalDownloadBytes !== 0;
+  const totalVertices = shared.numVertices;
+  const chunkSize = shared.chunkSize;
+  const rawBytes = new Uint8Array(shared.rawBuffer);
 
-  while (true) {
-    try {
-      const { value, done } = await shared.stream.read();
-      if (done) break;
-      bytesDownloaded += value.length;
+  let processed = 0;
+  while (processed < totalVertices) {
+    const count = Math.min(chunkSize, totalVertices - processed);
+    const byteStart = processed * shared.rowLength;
+    const byteEnd = byteStart + count * shared.rowLength;
+    const slice = rawBytes.slice(byteStart, byteEnd);
+    const matrices = pushSplatBuffer(shared, slice.buffer, count);
 
-      if (shared.totalDownloadBytes !== undefined) {
-        const percent = (bytesDownloaded / shared.totalDownloadBytes) * 100;
-        if (shared.onProgress && percent - lastReportedProgress > 1) {
-          shared.onProgress(
-            new ProgressEvent('progress', {
-              lengthComputable,
-              loaded: bytesDownloaded,
-              total: shared.totalDownloadBytes,
-            })
-          );
-          lastReportedProgress = percent;
-        }
-      }
+    shared.worker.postMessage(
+      {
+        method: 'push',
+        src: shared.url,
+        length: totalVertices * 16,
+        matrices: matrices.buffer,
+      },
+      [matrices.buffer]
+    );
 
-      chunks.push(value);
-      const bytesRemains = bytesDownloaded - bytesProcessed;
-      if (shared.totalDownloadBytes !== undefined && bytesRemains > shared.rowLength * shared.chunkSize) {
-        const vertexCount = Math.floor(bytesRemains / shared.rowLength);
-        const concatenated = new Uint8Array(bytesRemains);
-        let offset = 0;
-        for (const chunk of chunks) {
-          concatenated.set(chunk, offset);
-          offset += chunk.length;
-        }
-        chunks.length = 0;
-        if (bytesRemains > vertexCount * shared.rowLength) {
-          const extra = new Uint8Array(bytesRemains - vertexCount * shared.rowLength);
-          extra.set(concatenated.subarray(bytesRemains - extra.length, bytesRemains), 0);
-          chunks.push(extra);
-        }
-        const buffer = new Uint8Array(vertexCount * shared.rowLength);
-        buffer.set(concatenated.subarray(0, buffer.byteLength), 0);
-        const matrices = pushSplatBuffer(shared, buffer.buffer, vertexCount);
-        shared.worker.postMessage(
-          {
-            method: 'push',
-            src: shared.url,
-            length: shared.numVertices * 16,
-            matrices: matrices.buffer,
-          },
-          [matrices.buffer]
-        );
-        bytesProcessed += vertexCount * shared.rowLength;
-      }
-    } catch (error) {
-      console.error(error);
-      break;
+    processed += count;
+    // Yield briefly between chunks so initial frames stay responsive while loading all 427k splats
+    if (processed < totalVertices) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
-  if (bytesDownloaded - bytesProcessed > 0) {
-    const concatenated = new Uint8Array(chunks.reduce((acc, c) => acc + c.length, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-      concatenated.set(chunk, offset);
-      offset += chunk.length;
-    }
-    const numVertices = Math.floor(concatenated.byteLength / shared.rowLength);
-    if (numVertices > 0) {
-      const matrices = pushSplatBuffer(shared, concatenated.buffer, numVertices);
-      shared.worker.postMessage(
-        {
-          method: 'push',
-          src: shared.url,
-          length: shared.numVertices * 16,
-          matrices: matrices.buffer,
-        },
-        [matrices.buffer]
-      );
-    }
-  }
-
+  shared.rawBuffer = null;
   shared.loaded = true;
   shared.manager.itemEnd(shared.url);
 }
@@ -408,7 +362,7 @@ function updateSplat(camera, shared, target, hashed) {
 }
 
 function connectSplat(shared, target) {
-  if (!shared.loading) lazyLoadSplat(shared);
+  if (!shared.loading) uploadAllSplats(shared);
   target.ready = false;
   target.viewport = new THREE.Vector4();
 
@@ -590,6 +544,7 @@ function pushSplatBuffer(shared, buffer, vertexCount) {
       shared.centerAndScaleTexture.needsUpdate = true;
       shared.covAndColorTexture.needsUpdate = true;
     }
+
     shared.loadedVertexCount += width * height;
     remaining -= width * height;
   }
@@ -602,8 +557,8 @@ export default function OfficeSplat({
   toneMapped = false,
   alphaTest = 0,
   alphaHash = false,
-  chunkSize = 50000,
-  blurFloor = 0.12,
+  chunkSize = 65536,
+  blurFloor = 0.10,
   ...props
 }) {
   const ref = useRef(null);
@@ -617,13 +572,6 @@ export default function OfficeSplat({
 
   useLayoutEffect(() => shared.connect(ref.current), [shared, src]);
   useFrame(() => shared.update(ref.current, camera, alphaHash));
-
-  useEffect(() => {
-    return () => {
-      // Textures/worker are cached by useLoader across re-mounts of the same src,
-      // so geometry cleanup happens in connectSplat's disposer.
-    };
-  }, []);
 
   return (
     <mesh ref={ref} frustumCulled={false} {...props}>

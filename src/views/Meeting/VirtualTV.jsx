@@ -3,12 +3,62 @@ import * as THREE from 'three';
 import { TV_CONFIG } from './Stage';
 import playVideo from '../../helpers/playVideo';
 
-const BORDER_THICKNESS = 0.025;
+const BORDER_THICKNESS = 0.024;
+
+function createStandbyTexture(isNearTV) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280;
+  canvas.height = 720;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  // Sleek dark-glass TV display background
+  const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  grad.addColorStop(0, '#0b1019');
+  grad.addColorStop(1, '#111827');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle inner hairline frame
+  ctx.strokeStyle = isNearTV ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+
+  // Center icon & title
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = isNearTV ? '#38bdf8' : 'rgba(226, 232, 240, 0.72)';
+  ctx.font = '600 54px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('Hullo TV', canvas.width / 2, canvas.height / 2 - 42);
+
+  ctx.fillStyle = isNearTV ? '#f8fafc' : 'rgba(148, 163, 184, 0.78)';
+  ctx.font = '500 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText(
+    isNearTV ? 'Press [E] to share your screen' : 'Walk up & press [E] to share your screen',
+    canvas.width / 2,
+    canvas.height / 2 + 34
+  );
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return texture;
+}
 
 export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewerDistance }) {
   const [videoDimensions, setVideoDimensions] = useState(null);
   const [videoTexture, setVideoTexture] = useState(null);
   const videoElRef = useRef(null);
+
+  const standbyTexture = useMemo(() => createStandbyTexture(isNearTV), [isNearTV]);
+  useEffect(() => {
+    return () => {
+      standbyTexture?.dispose();
+    };
+  }, [standbyTexture]);
 
   useEffect(() => {
     if (!screenStream) {
@@ -123,11 +173,9 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
     return [tvH * vidAspect, tvH];
   }, [videoDimensions]);
 
-  const showHighlight = isNearTV;
-
   return (
     <group position={TV_CONFIG.position} rotation={TV_CONFIG.rotation}>
-      {videoTexture && (
+      {videoTexture ? (
         <>
           {/* Matte black backing inside bezel for letterbox/pillarbox */}
           <mesh position={[0, 0, 0]}>
@@ -140,26 +188,37 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
             <meshBasicMaterial map={videoTexture} toneMapped={false} />
           </mesh>
         </>
+      ) : (
+        /* Sleek dark-glass standby display inside the TV bezel */
+        <mesh position={[0, 0, 0.002]}>
+          <planeGeometry args={[TV_CONFIG.width, TV_CONFIG.height]} />
+          <meshBasicMaterial
+            map={standbyTexture}
+            transparent
+            opacity={isNearTV ? 0.94 : 0.82}
+            toneMapped={false}
+          />
+        </mesh>
       )}
 
-      {/* Subtle interactive bezel highlight when standing near the TV */}
-      {showHighlight && (
+      {/* Glowing bezel highlight when standing near the TV */}
+      {isNearTV && (
         <group position={[0, 0, 0.006]}>
           <mesh position={[0, TV_CONFIG.height / 2 + BORDER_THICKNESS / 2, 0]}>
             <planeGeometry args={[TV_CONFIG.width + BORDER_THICKNESS * 2, BORDER_THICKNESS]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.85} toneMapped={false} />
+            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
           </mesh>
           <mesh position={[0, -(TV_CONFIG.height / 2 + BORDER_THICKNESS / 2), 0]}>
             <planeGeometry args={[TV_CONFIG.width + BORDER_THICKNESS * 2, BORDER_THICKNESS]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.85} toneMapped={false} />
+            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
           </mesh>
           <mesh position={[-(TV_CONFIG.width / 2 + BORDER_THICKNESS / 2), 0, 0]}>
             <planeGeometry args={[BORDER_THICKNESS, TV_CONFIG.height]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.85} toneMapped={false} />
+            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
           </mesh>
           <mesh position={[TV_CONFIG.width / 2 + BORDER_THICKNESS / 2, 0, 0]}>
             <planeGeometry args={[BORDER_THICKNESS, TV_CONFIG.height]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.85} toneMapped={false} />
+            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
           </mesh>
         </group>
       )}
