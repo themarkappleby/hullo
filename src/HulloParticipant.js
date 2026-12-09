@@ -18,6 +18,7 @@ export default class HulloParticipant {
         this._ready = new Promise((resolve) => {
             this.meeting.on('open', () => {
                 this.id = this.meeting.self.id;
+                this._calledPeers.clear();
                 this._setupCallHandlers();
                 resolve();
             });
@@ -55,7 +56,9 @@ export default class HulloParticipant {
         });
 
         this.meeting.on('member-left', (member) => {
-            const peerId = member.peer || member.id;
+            if (!member || member === this.meeting.self) return;
+            const peerId = member.peer;
+            if (!peerId) return;
             this._calledPeers.delete(peerId);
             this.events.forEach(({ event, cb }) => {
                 if (event === 'stream_inactive') cb(peerId);
@@ -64,7 +67,11 @@ export default class HulloParticipant {
     }
 
     _setupCallHandlers() {
-        this.meeting.self.on('error', (error) => {
+        const peer = this.meeting.self;
+        peer.on('error', (error) => {
+            if (error.type === 'unavailable-id' || error.type === 'peer-unavailable') {
+                return;
+            }
             console.error(error);
             if (
                 window.confirm(
@@ -75,7 +82,7 @@ export default class HulloParticipant {
             }
         });
 
-        this.meeting.self.on('call', (call) => {
+        peer.on('call', (call) => {
             call.answer(this.stream);
             call.on('stream', (remoteStream) => {
                 this._emitStream(remoteStream, call.peer);

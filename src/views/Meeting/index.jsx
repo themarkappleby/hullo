@@ -27,6 +27,7 @@ const Meeting = ({ participants, setParticipants  }) => {
     }
 
     useEffect(() => {
+      if (!localParticipant) return;
       const distances = calculateDistances(localParticipant, remoteParticipants)
       distances.forEach(d => {
         const video = getParticipantVideo(d.id);
@@ -37,7 +38,8 @@ const Meeting = ({ participants, setParticipants  }) => {
     }, [localParticipant, remoteParticipants])
 
     const handleMove = (coordinates) => {
-      const message = `m${localParticipant?.id},${coordinates.position.join(',')},${coordinates.rotation.join(',')}`
+      if (!localParticipant) return;
+      const message = `m${localParticipant.id},${coordinates.position.join(',')},${coordinates.rotation.join(',')}`
       setParticipants(prevParticipants => {
         return prevParticipants?.map(p => {
           if (p.id ===localParticipant.id) {

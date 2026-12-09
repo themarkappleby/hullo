@@ -26,7 +26,7 @@ const App = () => {
 
   const removeParticipant = id => {
     setParticipants(prevParticipants => {
-      return prevParticipants.filter(participant => participant.id !== id);
+      return prevParticipants.filter(participant => participant.isLocal || participant.id !== id);
     });
   };
 

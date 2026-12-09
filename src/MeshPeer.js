@@ -26,13 +26,19 @@ export default class MeshPeer extends Peer {
         this.eventListeners.push({event, callback})
         if (event === 'connection') {
             super.on('connection', connection => {
-                const connectionsString = this.connections.map(c => c.peer).join(',')
+                const connectionsString = this.connections
+                    .filter(c => c.open && c.peer !== connection.peer)
+                    .map(c => c.peer)
+                    .join(',')
                 if (connectionsString) {
                     connection.on('open', () => {
                         connection.send(`meshpeerjs-connections:${connectionsString}`);
                     })
                 }
                 this.connections.push(connection);
+                connection.on('close', () => {
+                    this.connections = this.connections.filter(c => c !== connection);
+                });
                 callback(connection);
             })
         } else {
@@ -42,20 +48,22 @@ export default class MeshPeer extends Peer {
 
     broadcast(message) {
         this.connections.forEach(connection => {
-            connection.send(message)
+            if (connection.open) {
+                connection.send(message)
+            }
         })
     }
 
     connect(id) {
-        if (this.connections.find(c => c.peer === id)) return;
+        if (!id || id === this.id || this.connections.find(c => c.peer === id)) return;
         const self = this;
         const connection = super.connect(id);
         // Creating a wrapped version of connection that filters out meshpeerjs messages seems to result in some of the connection Prototype methods not being copied over to the wrapped version (e.g. send).
         connection.on('data', (data) => {
-            if (data.startsWith('meshpeerjs-connections:')) {
-                const connections = data.split(':').pop().split(',')
-                connections.forEach(id => {
-                    const innerConnection = self.connect(id)
+            if (typeof data === 'string' && data.startsWith('meshpeerjs-connections:')) {
+                const connections = data.split(':').pop().split(',').filter(Boolean)
+                connections.forEach(peerId => {
+                    const innerConnection = self.connect(peerId)
                     innerConnection?.on('open', () => {
                         this.eventListeners.forEach(({event, callback}) => {
                             if (event === 'connection') callback(innerConnection)
@@ -64,6 +72,9 @@ export default class MeshPeer extends Peer {
                 })
             }
         })
+        connection.on('close', () => {
+            this.connections = this.connections.filter(c => c !== connection);
+        });
         this.connections.push(connection);
         return connection;
     }
