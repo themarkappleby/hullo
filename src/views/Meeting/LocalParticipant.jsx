@@ -5,7 +5,11 @@ import { useFrame } from '@react-three/fiber'
 import useKeyboard from './useKeyboard'
 import { PointerLockControls } from '@react-three/drei'
 
-const HEIGHT = 0.6;
+const HEIGHT = 0.75;
+const RADIUS = 0.35;
+const SPAWN_X = -0.75;
+const SPAWN_Y = 0.45;
+const SPAWN_Z = -0.5;
 const GRAVITY = 30;
 const FRAME_STEPS = 5;
 
@@ -14,12 +18,19 @@ export default function LocalParticipant({ octree, cursorLocked, onMove, onLock,
   const controlsEl = useRef(null)
   const playerVelocity = useMemo(() => new Vector3(), [])
   const playerDirection = useMemo(() => new Vector3(), [])
-  const capsule = useMemo(() => new Capsule(new Vector3(0, 0, 0), new Vector3(0, HEIGHT, 0), 0.5), [])
+  const capsule = useMemo(
+    () => new Capsule(new Vector3(SPAWN_X, SPAWN_Y, SPAWN_Z), new Vector3(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z), RADIUS),
+    []
+  )
 
   const keyboard = useKeyboard()
 
   useEffect(() => {
-    controlsEl.current.lock();
+    try {
+      controlsEl.current?.lock();
+    } catch (_) {
+      // Pointer lock may require a user gesture
+    }
   }, [])
 
   function getForwardVector(camera, playerDirection) {
@@ -89,8 +100,8 @@ export default function LocalParticipant({ octree, cursorLocked, onMove, onLock,
   function teleportPlayerIfOob(camera, capsule, playerVelocity) {
     if (camera.position.y <= -100) {
       playerVelocity.set(0, 0, 0)
-      capsule.start.set(0, 0, 0)
-      capsule.end.set(0, 1, 0)
+      capsule.start.set(SPAWN_X, SPAWN_Y, SPAWN_Z)
+      capsule.end.set(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z)
       camera.position.copy(capsule.end)
       camera.rotation.set(0, 0, 0)
     }

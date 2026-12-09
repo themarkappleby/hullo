@@ -8,9 +8,10 @@ import HulloParticipant from './HulloParticipant';
 
 const PERMISSIONS_MSG = 'To participate in a meeting, please allow camera and microphone access.'
 const DEFAULT_POSITION = [-0.06727645665744926, 1.4985016584396327, -0.06728071925570354]
+const IS_PREVIEW = new URLSearchParams(window.location.search).has('preview')
 
 const App = () => {
-  const [inMeeting, setInMeeting] = useState(false);
+  const [inMeeting, setInMeeting] = useState(IS_PREVIEW);
   const [stream, setStream] = useState(null);
   const [participants, setParticipants] = useState([]);
   const [loading, setLoading] = useState(false);

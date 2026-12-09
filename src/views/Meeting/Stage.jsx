@@ -1,29 +1,28 @@
-import { Environment } from '@react-three/drei'
+import { Suspense } from 'react';
+import { Splat } from '@react-three/drei';
 
-const SIZE = 1;
-const RATIO = 3 / 4;
+export const OFFICE_SPLAT_URL = '/models/office.splat';
+export const OFFICE_COLLIDER_URL = '/models/office-collider.glb';
+export const SCENE_SCALE = 1.1314163;
+export const SCENE_GROUND_OFFSET = 1.375;
 
-export default ({ nodes }) => {
-  const ref = nodes.Plane
+export default function Stage() {
   return (
     <>
+      <color attach="background" args={['#18181b']} />
+      <ambientLight intensity={0.8} />
       <directionalLight
-        intensity={1}
-        castShadow={true}
-        shadow-bias={-0.00015}
-        shadow-radius={4}
-        shadow-blur={10}
-        shadow-mapSize={[2048, 2048]}
-        position={[85.0, 80.0, 70.0]}
-        shadow-camera-left={-30}
-        shadow-camera-right={30}
-        shadow-camera-top={30}
-        shadow-camera-bottom={-30}
+        intensity={0.8}
+        position={[10, 15, 10]}
       />
-      <Environment files="/images/rustig_koppie_puresky_1k.hdr" background />
-      <group dispose={null}>
-        <mesh castShadow receiveShadow geometry={ref.geometry} material={ref.material} position={[0, 0, 0]} />
-      </group>
+      <Suspense fallback={null}>
+        <Splat
+          src={OFFICE_SPLAT_URL}
+          position={[0, SCENE_GROUND_OFFSET, 0]}
+          scale={SCENE_SCALE}
+          chunkSize={25000}
+        />
+      </Suspense>
     </>
   );
 }
