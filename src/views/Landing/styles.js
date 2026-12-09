@@ -114,11 +114,14 @@ const styles = {
     inputGroup: css`
         position: relative;
         input[type="text"] {
+            box-sizing: border-box;
             font-size: 2rem;
             font-weight: 400;
             height: 100%;
-            padding-left: 20px;
-            width: 230px;
+            min-height: 55px;
+            padding: 0 160px 0 20px;
+            width: 300px;
+            max-width: 100%;
             margin: 0;
             border-radius: 25px;
             appearance: none;
