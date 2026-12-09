@@ -9,9 +9,12 @@ const Videos = memo(function ({streams = []}) {
     useEffect(() => {
         const videos = videosRef.current;
         streams.forEach(s => {
-            const video = videos.querySelector(`#${s.id} video`)
-            video.srcObject = s.stream;
-            playVideo(video);
+            if (!s.id) return;
+            const video = videos?.querySelector(`#${CSS.escape(s.id)} video`)
+            if (video) {
+                video.srcObject = s.stream;
+                playVideo(video);
+            }
         })
     }, [streams])
 

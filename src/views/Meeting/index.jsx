@@ -22,14 +22,17 @@ const Meeting = ({ participants, setParticipants  }) => {
     const remoteParticipants = participants.filter(p => !p.isLocal)
 
     const getParticipantVideo = id => {
-      return videos?.current?.querySelector(`#${id} video`)
+      if (!id) return null;
+      return videos?.current?.querySelector(`#${CSS.escape(id)} video`) ?? null;
     }
 
     useEffect(() => {
       const distances = calculateDistances(localParticipant, remoteParticipants)
       distances.forEach(d => {
         const video = getParticipantVideo(d.id);
-        video.volume = Math.min(Math.max((VOLUME_DISTANCE_CUTOFF - d.distance) / 10, MIN_VOLUME), 1);
+        if (video) {
+          video.volume = Math.min(Math.max((VOLUME_DISTANCE_CUTOFF - d.distance) / 10, MIN_VOLUME), 1);
+        }
       })
     }, [localParticipant, remoteParticipants])
 
