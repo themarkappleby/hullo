@@ -26,6 +26,15 @@ import Videos from './Videos';
 
 const VOLUME_DISTANCE_CUTOFF = 15;
 const MIN_VOLUME = 0.05;
+const NAV_MODE_STORAGE_KEY = 'hullo-nav-mode';
+
+function getStoredNavMode() {
+  try {
+    const saved = window.localStorage.getItem(NAV_MODE_STORAGE_KEY);
+    if (saved === 'click' || saved === 'wasd') return saved;
+  } catch (_) {}
+  return 'click';
+}
 
 const Meeting = ({ participants, setParticipants, screenShare, setScreenShare }) => {
     const gltf = useGLTF(OFFICE_COLLIDER_URL);
@@ -38,6 +47,8 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
 
     const videos = useRef(null);
     const controlsRef = useRef(null);
+    const [navigationMode, setNavigationMode] = useState(getStoredNavMode);
+    const [hasClickInteracted, setHasClickInteracted] = useState(false);
     const [cursorLocked, setCursorLocked] = useState(() => !!document.pointerLockElement);
     const [isNearTV, setIsNearTV] = useState(false);
     const [tvDistance, setTvDistance] = useState(Infinity);
@@ -50,10 +61,11 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
     const previewScreenStreamRef = useRef(null);
     const cameraForwardRef = useRef(new Vector3());
 
+    const hasActiveScreenShare = Boolean(screenShare?.stream);
     const activeTierIndex = getTierIndexForMode(qualityMode, autoTierIndex);
     const qualitySettings = useMemo(
-      () => resolveQualitySettings(activeTierIndex),
-      [activeTierIndex]
+      () => resolveQualitySettings(activeTierIndex, { preserveFullDpr: hasActiveScreenShare }),
+      [activeTierIndex, hasActiveScreenShare]
     );
 
     const handleSplatLoaded = useCallback(() => {
@@ -65,6 +77,30 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
       try {
         window.localStorage.setItem(QUALITY_STORAGE_KEY, mode);
       } catch (_) {}
+    }, []);
+
+    const handleSelectNavigationMode = useCallback((mode) => {
+      if (mode !== 'click' && mode !== 'wasd') return;
+      setNavigationMode(mode);
+      try {
+        window.localStorage.setItem(NAV_MODE_STORAGE_KEY, mode);
+      } catch (_) {}
+      if (mode === 'click') {
+        fallbackActiveRef.current = false;
+        setCursorLocked(false);
+        if (document.pointerLockElement && document.exitPointerLock) {
+          try {
+            document.exitPointerLock();
+          } catch (_) {}
+        }
+      } else {
+        fallbackActiveRef.current = false;
+        setCursorLocked(false);
+      }
+    }, []);
+
+    const handleClickModeInteract = useCallback(() => {
+      setHasClickInteracted(true);
     }, []);
 
     // Keep cursorLocked synced with real browser pointer lock state,
@@ -208,13 +244,17 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
         } catch (_) {}
       }
 
+      const highResVideoConstraints = {
+        cursor: 'always',
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+        frameRate: { ideal: 30, max: 60 },
+      };
+
       let displayStream = null;
       try {
         displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            cursor: 'always',
-            frameRate: { ideal: 30, max: 60 },
-          },
+          video: highResVideoConstraints,
           audio: true,
         });
       } catch (err) {
@@ -223,12 +263,21 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
           return;
         }
         try {
-          displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: highResVideoConstraints,
+          });
         } catch (fallbackErr) {
-          if (fallbackErr?.name !== 'NotAllowedError' && fallbackErr?.name !== 'AbortError') {
-            console.error('Failed to capture screen:', fallbackErr);
+          if (fallbackErr?.name === 'NotAllowedError' || fallbackErr?.name === 'AbortError') {
+            return;
           }
-          return;
+          try {
+            displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+          } catch (finalErr) {
+            if (finalErr?.name !== 'NotAllowedError' && finalErr?.name !== 'AbortError') {
+              console.error('Failed to capture screen:', finalErr);
+            }
+            return;
+          }
         }
       }
 
@@ -236,6 +285,12 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
 
       const videoTrack = displayStream.getVideoTracks()[0];
       if (videoTrack) {
+        // Prioritize crisp text & full native resolution over motion smoothness in WebRTC
+        if ('contentHint' in videoTrack) {
+          try {
+            videoTrack.contentHint = 'detail';
+          } catch (_) {}
+        }
         videoTrack.onended = () => {
           stopLocalScreenShare();
         };
@@ -330,10 +385,12 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
             );
           })}
           <LocalParticipant
+            navigationMode={navigationMode}
             cursorLocked={cursorLocked}
             controlsRef={controlsRef}
             onMove={handleMove}
             onCameraUpdate={handleCameraUpdate}
+            onClickModeInteract={handleClickModeInteract}
             onLock={() => {
               fallbackActiveRef.current = false;
               setCursorLocked(true);
@@ -349,16 +406,17 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
         </div>
         <HUD
           participants={remoteParticipants.length + 1}
+          navigationMode={navigationMode}
+          hasClickInteracted={hasClickInteracted}
           cursorLocked={cursorLocked}
-          isNearTV={isNearTV}
           isLocalScreenSharing={!!screenShare?.isLocal}
-          isRemoteScreenSharing={!!screenShare && !screenShare.isLocal}
           qualityMode={qualityMode}
           qualityLabel={qualitySettings.label}
           fps={currentFps}
           onRequestLock={handleRequestLock}
           onToggleScreenShare={handleToggleScreenShare}
           onSelectQualityMode={handleSelectQualityMode}
+          onSelectNavigationMode={handleSelectNavigationMode}
         />
       </>
     );

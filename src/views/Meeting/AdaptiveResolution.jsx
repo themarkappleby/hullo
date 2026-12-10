@@ -66,11 +66,14 @@ export function getStoredQualityMode() {
   return 'auto';
 }
 
-export function resolveQualitySettings(tierIndex) {
+export function resolveQualitySettings(tierIndex, { preserveFullDpr = false } = {}) {
   const clamped = Math.max(0, Math.min(QUALITY_TIERS.length - 1, tierIndex));
   const tier = QUALITY_TIERS[clamped];
   const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const scaledDpr = Math.min(tier.dprMax, Math.max(0.45, nativeDpr * tier.dprScale));
+  const fullNativeDpr = Math.min(2, Math.max(1, nativeDpr));
+  const scaledDpr = preserveFullDpr
+    ? fullNativeDpr
+    : Math.min(tier.dprMax, Math.max(0.45, nativeDpr * tier.dprScale));
   const dpr = Math.round(scaledDpr * 20) / 20; // snap to 0.05 increments to avoid thrashing
   return {
     ...tier,

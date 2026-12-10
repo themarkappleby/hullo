@@ -192,6 +192,79 @@ const styles = {
             font-weight: 600;
         }
     `,
+    clickHint: css`
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: -70px;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 20px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(24, 24, 27, 0.86);
+        color: #f4f4f5;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+        font-size: 14px;
+        font-weight: 500;
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        transition: all 0.25s ease;
+        &.show {
+            bottom: 24px;
+            opacity: 1;
+        }
+    `,
+    hintDot: css`
+        color: rgba(255, 255, 255, 0.45);
+    `,
+    navDock: css`
+        position: absolute;
+        right: 20px;
+        bottom: 20px;
+        z-index: 6;
+        pointer-events: auto;
+        transition: opacity 0.2s ease;
+        &.subtle {
+            opacity: 0.62;
+            pointer-events: none;
+        }
+    `,
+    navSwitch: css`
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(24, 24, 27, 0.88);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    `,
+    navOption: css`
+        padding: 6px 13px;
+        border: none;
+        border-radius: 999px;
+        background: transparent;
+        color: #d4d4d8;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s ease, color 0.15s ease;
+        &:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #ffffff;
+        }
+        &.active {
+            background: #38bdf8;
+            color: #09090b;
+            font-weight: 600;
+        }
+    `,
 }
 
 export default styles;

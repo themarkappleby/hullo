@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { useThree } from '@react-three/fiber';
 import { TV_CONFIG } from './Stage';
 import playVideo from '../../helpers/playVideo';
 
 const BORDER_THICKNESS = 0.024;
 
-function createStandbyTexture(isNearTV) {
+function createStandbyTexture(isNearTV, maxAnisotropy) {
   const canvas = document.createElement('canvas');
-  canvas.width = 1280;
-  canvas.height = 720;
+  canvas.width = 1920;
+  canvas.height = 1080;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
@@ -21,39 +22,45 @@ function createStandbyTexture(isNearTV) {
 
   // Subtle inner hairline frame
   ctx.strokeStyle = isNearTV ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.12)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(24, 24, canvas.width - 48, canvas.height - 48);
+  ctx.lineWidth = 6;
+  ctx.strokeRect(36, 36, canvas.width - 72, canvas.height - 72);
 
   // Center icon & title
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
   ctx.fillStyle = isNearTV ? '#38bdf8' : 'rgba(226, 232, 240, 0.72)';
-  ctx.font = '600 54px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('Hullo TV', canvas.width / 2, canvas.height / 2 - 42);
+  ctx.font = '600 80px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.fillText('Hullo TV', canvas.width / 2, canvas.height / 2 - 64);
 
   ctx.fillStyle = isNearTV ? '#f8fafc' : 'rgba(148, 163, 184, 0.78)';
-  ctx.font = '500 32px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.font = '500 48px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
   ctx.fillText(
     isNearTV ? 'Press [E] to share your screen' : 'Walk up & press [E] to share your screen',
     canvas.width / 2,
-    canvas.height / 2 + 34
+    canvas.height / 2 + 50
   );
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = false;
-  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = maxAnisotropy;
   return texture;
 }
 
 export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewerDistance }) {
+  const gl = useThree((state) => state.gl);
+  const maxAnisotropy = useMemo(() => gl.capabilities.getMaxAnisotropy(), [gl]);
   const [videoDimensions, setVideoDimensions] = useState(null);
   const [videoTexture, setVideoTexture] = useState(null);
   const videoElRef = useRef(null);
 
-  const standbyTexture = useMemo(() => createStandbyTexture(isNearTV), [isNearTV]);
+  const standbyTexture = useMemo(
+    () => createStandbyTexture(isNearTV, maxAnisotropy),
+    [isNearTV, maxAnisotropy]
+  );
   useEffect(() => {
     return () => {
       standbyTexture?.dispose();
@@ -121,9 +128,11 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
 
     const texture = new THREE.VideoTexture(video);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.generateMipmaps = false;
-    texture.minFilter = THREE.LinearFilter;
+    // Enable mipmaps + max anisotropic filtering so angled text on the shared screen stays razor-sharp
+    texture.generateMipmaps = true;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
+    texture.anisotropy = maxAnisotropy;
     setVideoTexture((prev) => {
       prev?.dispose();
       return texture;
@@ -142,7 +151,7 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
       videoElRef.current = null;
       texture.dispose();
     };
-  }, [screenStream, isLocalShare]);
+  }, [screenStream, isLocalShare, maxAnisotropy]);
 
   // Adjust remote screen-share audio volume spatially based on distance from the TV
   useEffect(() => {

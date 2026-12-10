@@ -386,6 +386,34 @@ export default class HulloParticipant {
         }
     }
 
+    _configureHighResScreenSender(call) {
+        const pc = call?.peerConnection;
+        if (!pc || typeof pc.getSenders !== 'function') return;
+
+        const applyParams = () => {
+            const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+            if (!videoSender || typeof videoSender.getParameters !== 'function') return;
+            try {
+                const params = videoSender.getParameters();
+                params.degradationPreference = 'maintain-resolution';
+                if (!params.encodings || params.encodings.length === 0) {
+                    params.encodings = [{}];
+                }
+                params.encodings = params.encodings.map((enc) => ({
+                    ...enc,
+                    scaleResolutionDownBy: 1.0,
+                    maxBitrate: 8_000_000,
+                }));
+                videoSender.setParameters(params).catch(() => {});
+            } catch (_) {}
+        };
+
+        applyParams();
+        pc.addEventListener?.('connectionstatechange', () => {
+            if (pc.connectionState === 'connected') applyParams();
+        });
+    }
+
     _sendScreenToPeer(peerId) {
         const self = this.meeting.self;
         if (!this._screenStream || !self || self.destroyed || !peerId || peerId === self.id) {
@@ -395,6 +423,7 @@ export default class HulloParticipant {
         const call = self.call(peerId, this._screenStream, { metadata: SCREEN_CALL_META });
         if (!call) return;
         this._outgoingScreenCalls.set(peerId, call);
+        this._configureHighResScreenSender(call);
         call.on('close', () => {
             if (this._outgoingScreenCalls.get(peerId) === call) {
                 this._outgoingScreenCalls.delete(peerId);

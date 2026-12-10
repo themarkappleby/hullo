@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { useGLTF } from '@react-three/drei'
 
-const SHADOW_HEIGHT = 1.09;
+const SHADOW_HEIGHT = 1.64;
 
 const RemoteParticipant = ({position, rotation, video}) => {
   const gltf = useGLTF('/models/participant.glb')
