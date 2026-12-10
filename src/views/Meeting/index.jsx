@@ -2,9 +2,12 @@
 import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { Vector3 } from 'three';
 import { Canvas } from '@react-three/fiber';
+import { useGLTF } from '@react-three/drei';
 import useOctree from './useOctree';
 import Stage, {
-  ROOM_COLLIDER_BOXES,
+  OFFICE_COLLIDER_URL,
+  SCENE_GROUND_OFFSET,
+  SCENE_SCALE,
   TV_CONFIG,
 } from './Stage';
 import AdaptiveResolution, {
@@ -25,9 +28,12 @@ const VOLUME_DISTANCE_CUTOFF = 15;
 const MIN_VOLUME = 0.05;
 
 const Meeting = ({ participants, setParticipants, screenShare, setScreenShare }) => {
-    const octree = useOctree(null, {
-      boxes: ROOM_COLLIDER_BOXES,
-      safetyFloor: { y: 0, width: 12, depth: 12, centerX: 0, centerZ: 0 },
+    const gltf = useGLTF(OFFICE_COLLIDER_URL);
+    const octree = useOctree(gltf.scene, {
+      position: [0, SCENE_GROUND_OFFSET, 0],
+      rotation: [Math.PI, 0, 0],
+      scale: SCENE_SCALE,
+      safetyFloor: { y: 0, width: 14, depth: 14, centerX: 0, centerZ: -3 },
     });
 
     const videos = useRef(null);
