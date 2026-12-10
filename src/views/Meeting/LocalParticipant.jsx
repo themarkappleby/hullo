@@ -4,12 +4,14 @@ import { Euler, Vector3 } from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import useKeyboard from './useKeyboard'
 import { PointerLockControls } from '@react-three/drei'
+import { ROOM_SPAWN } from './Stage'
 
 const HEIGHT = 0.75;
 const RADIUS = 0.35;
-const SPAWN_X = -0.75;
-const SPAWN_Y = 0.45;
-const SPAWN_Z = -0.5;
+const SPAWN_X = ROOM_SPAWN.x;
+const SPAWN_Y = ROOM_SPAWN.y;
+const SPAWN_Z = ROOM_SPAWN.z;
+const SPAWN_YAW = ROOM_SPAWN.yaw;
 const GRAVITY = 30;
 const FRAME_STEPS = 5;
 const MOVE_EMIT_INTERVAL_MS = 33; // ~30 Hz max for network & React updates
@@ -43,6 +45,13 @@ export default function LocalParticipant({
   )
 
   const keyboardRef = useKeyboard()
+
+  // Set initial camera orientation facing the room & TV on mount
+  useEffect(() => {
+    camera.position.set(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z)
+    camera.rotation.order = 'YXZ'
+    camera.rotation.set(0, SPAWN_YAW, 0)
+  }, [camera])
 
   // Expose PointerLockControls instance to parent (Meeting/HUD) for direct user-gesture locking
   useEffect(() => {
@@ -160,7 +169,8 @@ export default function LocalParticipant({
       cap.start.set(SPAWN_X, SPAWN_Y, SPAWN_Z)
       cap.end.set(SPAWN_X, SPAWN_Y + HEIGHT, SPAWN_Z)
       cam.position.copy(cap.end)
-      cam.rotation.set(0, 0, 0)
+      cam.rotation.order = 'YXZ'
+      cam.rotation.set(0, SPAWN_YAW, 0)
     }
   }
 

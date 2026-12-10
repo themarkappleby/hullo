@@ -1,15 +1,19 @@
 /** @jsxImportSource @emotion/react */
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { Vector3 } from 'three';
 import { Canvas } from '@react-three/fiber';
-import { useGLTF } from '@react-three/drei';
 import useOctree from './useOctree';
 import Stage, {
-  OFFICE_COLLIDER_URL,
-  SCENE_GROUND_OFFSET,
-  SCENE_SCALE,
+  ROOM_COLLIDER_BOXES,
   TV_CONFIG,
 } from './Stage';
+import AdaptiveResolution, {
+  QUALITY_STORAGE_KEY,
+  getInitialAutoTierIndex,
+  getStoredQualityMode,
+  getTierIndexForMode,
+  resolveQualitySettings,
+} from './AdaptiveResolution';
 import VirtualTV from './VirtualTV';
 import LocalParticipant from './LocalParticipant';
 import RemoteParticipant from './RemoteParticipant';
@@ -21,12 +25,9 @@ const VOLUME_DISTANCE_CUTOFF = 15;
 const MIN_VOLUME = 0.05;
 
 const Meeting = ({ participants, setParticipants, screenShare, setScreenShare }) => {
-    const gltf = useGLTF(OFFICE_COLLIDER_URL);
-    const octree = useOctree(gltf.scene, {
-      position: [0, SCENE_GROUND_OFFSET, 0],
-      rotation: [Math.PI, 0, 0],
-      scale: SCENE_SCALE,
-      safetyFloor: { y: 0, width: 14, depth: 14, centerX: 0, centerZ: -3 },
+    const octree = useOctree(null, {
+      boxes: ROOM_COLLIDER_BOXES,
+      safetyFloor: { y: 0, width: 12, depth: 12, centerX: 0, centerZ: 0 },
     });
 
     const videos = useRef(null);
@@ -34,10 +35,31 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
     const [cursorLocked, setCursorLocked] = useState(() => !!document.pointerLockElement);
     const [isNearTV, setIsNearTV] = useState(false);
     const [tvDistance, setTvDistance] = useState(Infinity);
+    const [qualityMode, setQualityMode] = useState(getStoredQualityMode);
+    const [autoTierIndex, setAutoTierIndex] = useState(getInitialAutoTierIndex);
+    const [splatLoaded, setSplatLoaded] = useState(false);
+    const [currentFps, setCurrentFps] = useState(null);
     const isNearTVRef = useRef(false);
     const lastTvDistRef = useRef(Infinity);
     const previewScreenStreamRef = useRef(null);
     const cameraForwardRef = useRef(new Vector3());
+
+    const activeTierIndex = getTierIndexForMode(qualityMode, autoTierIndex);
+    const qualitySettings = useMemo(
+      () => resolveQualitySettings(activeTierIndex),
+      [activeTierIndex]
+    );
+
+    const handleSplatLoaded = useCallback(() => {
+      setSplatLoaded(true);
+    }, []);
+
+    const handleSelectQualityMode = useCallback((mode) => {
+      setQualityMode(mode);
+      try {
+        window.localStorage.setItem(QUALITY_STORAGE_KEY, mode);
+      } catch (_) {}
+    }, []);
 
     // Keep cursorLocked synced with real browser pointer lock state,
     // while allowing fallback drag-look mode if pointer lock is unavailable (e.g. Steam Deck Gamescope)
@@ -269,10 +291,21 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
       <>
         <Canvas
           shadows
-          dpr={[1.5, 2]}
+          dpr={qualitySettings.dpr}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
         >
-          <Stage />
+          <AdaptiveResolution
+            enabled={qualityMode === 'auto'}
+            splatLoaded={splatLoaded}
+            tierIndex={autoTierIndex}
+            onTierChange={setAutoTierIndex}
+            onFpsUpdate={setCurrentFps}
+          />
+          <Stage
+            cullThreshold={qualitySettings.cullThreshold}
+            blurFloor={qualitySettings.blurFloor}
+            onSplatLoaded={handleSplatLoaded}
+          />
           <VirtualTV
             screenStream={screenShare?.stream ?? null}
             isLocalShare={!!screenShare?.isLocal}
@@ -314,8 +347,12 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
           isNearTV={isNearTV}
           isLocalScreenSharing={!!screenShare?.isLocal}
           isRemoteScreenSharing={!!screenShare && !screenShare.isLocal}
+          qualityMode={qualityMode}
+          qualityLabel={qualitySettings.label}
+          fps={currentFps}
           onRequestLock={handleRequestLock}
           onToggleScreenShare={handleToggleScreenShare}
+          onSelectQualityMode={handleSelectQualityMode}
         />
       </>
     );

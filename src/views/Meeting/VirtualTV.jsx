@@ -177,25 +177,41 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
     <group position={TV_CONFIG.position} rotation={TV_CONFIG.rotation}>
       {videoTexture ? (
         <>
-          {/* Matte black backing inside bezel for letterbox/pillarbox */}
-          <mesh position={[0, 0, 0]}>
+          {/* Matte black backing inside bezel for letterbox/pillarbox; render after splats so no splat ever intersects */}
+          <mesh position={[0, 0, 0]} renderOrder={10}>
             <planeGeometry args={[TV_CONFIG.width, TV_CONFIG.height]} />
-            <meshBasicMaterial color="#09090b" toneMapped={false} />
+            <meshBasicMaterial
+              color="#09090b"
+              transparent
+              opacity={1}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
           {/* Active shared screen */}
-          <mesh position={[0, 0, 0.003]}>
+          <mesh position={[0, 0, 0.003]} renderOrder={11}>
             <planeGeometry args={fittedSize} />
-            <meshBasicMaterial map={videoTexture} toneMapped={false} />
+            <meshBasicMaterial
+              map={videoTexture}
+              transparent
+              opacity={1}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
         </>
       ) : (
-        /* Sleek dark-glass standby display inside the TV bezel */
-        <mesh position={[0, 0, 0.002]}>
+        /* Solid dark-glass standby display rendered cleanly after Gaussian splats so no splats bleed through */
+        <mesh position={[0, 0, 0.002]} renderOrder={10}>
           <planeGeometry args={[TV_CONFIG.width, TV_CONFIG.height]} />
           <meshBasicMaterial
             map={standbyTexture}
             transparent
-            opacity={isNearTV ? 0.94 : 0.82}
+            opacity={1}
+            depthTest={true}
+            depthWrite={false}
             toneMapped={false}
           />
         </mesh>
@@ -204,21 +220,49 @@ export default function VirtualTV({ screenStream, isLocalShare, isNearTV, viewer
       {/* Glowing bezel highlight when standing near the TV */}
       {isNearTV && (
         <group position={[0, 0, 0.006]}>
-          <mesh position={[0, TV_CONFIG.height / 2 + BORDER_THICKNESS / 2, 0]}>
+          <mesh position={[0, TV_CONFIG.height / 2 + BORDER_THICKNESS / 2, 0]} renderOrder={12}>
             <planeGeometry args={[TV_CONFIG.width + BORDER_THICKNESS * 2, BORDER_THICKNESS]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
+            <meshBasicMaterial
+              color={screenStream ? '#22c55e' : '#38bdf8'}
+              transparent
+              opacity={0.95}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
-          <mesh position={[0, -(TV_CONFIG.height / 2 + BORDER_THICKNESS / 2), 0]}>
+          <mesh position={[0, -(TV_CONFIG.height / 2 + BORDER_THICKNESS / 2), 0]} renderOrder={12}>
             <planeGeometry args={[TV_CONFIG.width + BORDER_THICKNESS * 2, BORDER_THICKNESS]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
+            <meshBasicMaterial
+              color={screenStream ? '#22c55e' : '#38bdf8'}
+              transparent
+              opacity={0.95}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
-          <mesh position={[-(TV_CONFIG.width / 2 + BORDER_THICKNESS / 2), 0, 0]}>
+          <mesh position={[-(TV_CONFIG.width / 2 + BORDER_THICKNESS / 2), 0, 0]} renderOrder={12}>
             <planeGeometry args={[BORDER_THICKNESS, TV_CONFIG.height]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
+            <meshBasicMaterial
+              color={screenStream ? '#22c55e' : '#38bdf8'}
+              transparent
+              opacity={0.95}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
-          <mesh position={[TV_CONFIG.width / 2 + BORDER_THICKNESS / 2, 0, 0]}>
+          <mesh position={[TV_CONFIG.width / 2 + BORDER_THICKNESS / 2, 0, 0]} renderOrder={12}>
             <planeGeometry args={[BORDER_THICKNESS, TV_CONFIG.height]} />
-            <meshBasicMaterial color={screenStream ? '#22c55e' : '#38bdf8'} transparent opacity={0.9} toneMapped={false} />
+            <meshBasicMaterial
+              color={screenStream ? '#22c55e' : '#38bdf8'}
+              transparent
+              opacity={0.95}
+              depthTest={true}
+              depthWrite={false}
+              toneMapped={false}
+            />
           </mesh>
         </group>
       )}

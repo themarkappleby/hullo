@@ -1,6 +1,12 @@
 /** @jsxImportSource @emotion/react */
 import { memo, useState, useEffect, useRef } from 'react';
 import styles from './styles';
+import { QUALITY_TIERS } from '../AdaptiveResolution';
+
+const QUALITY_OPTIONS = [
+    { id: 'auto', label: 'Auto' },
+    ...QUALITY_TIERS.slice().reverse().map((t) => ({ id: t.id, label: t.label })),
+];
 
 const HUD = memo(function HUD({
     participants,
@@ -8,8 +14,12 @@ const HUD = memo(function HUD({
     isNearTV = false,
     isLocalScreenSharing = false,
     isRemoteScreenSharing = false,
+    qualityMode = 'auto',
+    qualityLabel = 'High',
+    fps = null,
     onRequestLock,
     onToggleScreenShare,
+    onSelectQualityMode,
 }) {
     // Allow immediate clicking when page first loads unlocked (e.g. ?preview mode),
     // and only wait through Chrome's Esc re-lock cooldown after a real lock -> unlock.
@@ -18,6 +28,7 @@ const HUD = memo(function HUD({
     const [showWToast, setShowWToast] = useState(false);
     const [showEscToast, setShowEscToast] = useState(false);
     const [showShareToast, setShowShareToast] = useState(false);
+    const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
 
     useEffect(() => {
         let wPressed = false;
@@ -52,6 +63,7 @@ const HUD = memo(function HUD({
             hadLockedRef.current = true;
             setShowCursorLockTarget(false);
             setShowShareToast(false);
+            setQualityMenuOpen(false);
         } else {
             if (showEscToast) {
                 setShowEscToast(false);
@@ -138,6 +150,44 @@ const HUD = memo(function HUD({
             </div>
             <div css={styles.toast} className={showShareToast ? 'show' : 'hide'}>
                 <div>Share URL to invite participants</div>
+            </div>
+
+            <div
+                css={styles.qualityDock}
+                className={cursorLocked ? 'subtle' : ''}
+                onClick={(e) => e.stopPropagation()}
+            >
+                {qualityMenuOpen && !cursorLocked && (
+                    <div css={styles.qualityMenu}>
+                        {QUALITY_OPTIONS.map((opt) => (
+                            <button
+                                key={opt.id}
+                                type="button"
+                                css={styles.qualityOption}
+                                className={qualityMode === opt.id ? 'active' : ''}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectQualityMode?.(opt.id);
+                                    setQualityMenuOpen(false);
+                                }}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
+                )}
+                <button
+                    type="button"
+                    css={styles.qualityPill}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        if (!cursorLocked) setQualityMenuOpen((v) => !v);
+                    }}
+                    title="Scene quality & automatic resolution"
+                >
+                    <span>{qualityMode === 'auto' ? `Auto · ${qualityLabel}` : qualityLabel}</span>
+                    {Number.isFinite(fps) && <span css={styles.fpsBadge}>{fps} fps</span>}
+                </button>
             </div>
         </div>
     );

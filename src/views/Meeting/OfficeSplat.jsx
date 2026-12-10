@@ -3,14 +3,18 @@ import * as THREE from 'three';
 import { extend, useThree, useLoader, useFrame } from '@react-three/fiber';
 import { shaderMaterial } from '@react-three/drei';
 
-// Improved Gaussian Splat renderer:
-// 1. Computes exact vertex count from the decompressed ArrayBuffer instead of
-//    HTTP Content-Length (fixing gzip-compressed CDNs like GitHub Pages that
-//    otherwise truncated the final 37% fine-detail splats and threw RangeError).
-// 2. Preserves raw 8-bit sRGB in the GPU texture and decodes sRGB -> linear in
-//    32-bit float in the fragment shader (no 8-bit linear shadow crushing).
-// 3. Uses a tighter 2D EWA anti-aliasing blur floor (0.10 vs 0.30) and relaxed
-//    worker culling to preserve sharp fine detail.
+const SH_C0 = 0.28209479177387814;
+const SQRT2 = Math.SQRT2;
+const _mvMatrix = new THREE.Matrix4();
+
+// Improved Gaussian Splat renderer supporting both .splat and PlayCanvas SOG v2 (.sog):
+// 1. Computes exact vertex count from the decompressed ArrayBuffer / SOG meta.json.
+// 2. Decodes SOG v2 WebP textures via WebGL2 FBO readPixels with premultiplyAlpha disabled
+//    so quantized quaternion modes and SH0 codebook indices are bit-exact.
+// 3. Preserves raw 8-bit sRGB in the GPU texture and decodes sRGB -> linear in 32-bit float
+//    in the fragment shader (no 8-bit linear shadow crushing).
+// 4. Uses a compact 4-float-per-splat sort worker with pre-allocated scratch buffers and
+//    camera-motion skip so multi-million-splat scenes stay smooth.
 const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
   {
     alphaTest: 0,
@@ -133,27 +137,40 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
 extend({ SharpSplatMaterial });
 
 function createSortWorker(self) {
-  let matrices = null;
+  let centers = null; // 4 floats per splat: [cx, cy, cz, size]
   let offset = 0;
+  let depthList = null;
+  let sizeList = null;
+  let validIndexList = null;
+  const counts0 = new Uint32Array(256 * 256);
+  const starts0 = new Uint32Array(256 * 256);
 
-  function sortSplats(view, hashed = false) {
-    const vertexCount = Math.floor(offset / 16);
+  function ensureScratch(vertexCount) {
+    if (!depthList || depthList.length < vertexCount) {
+      depthList = new Float32Array(vertexCount);
+      sizeList = new Int32Array(depthList.buffer);
+      validIndexList = new Int32Array(vertexCount);
+    }
+  }
+
+  function sortSplats(view, hashed = false, cullThreshold = 0.00001) {
+    const vertexCount = offset >> 2;
     if (vertexCount <= 0) return new Uint32Array(0);
-    const threshold = -0.00001;
+    ensureScratch(vertexCount);
+
+    const threshold = -cullThreshold;
+    const v0 = view[0];
+    const v1 = view[1];
+    const v2 = view[2];
+    const v3 = view[3];
+
     let maxDepth = -Infinity;
     let minDepth = Infinity;
-    const depthList = new Float32Array(vertexCount);
-    const sizeList = new Int32Array(depthList.buffer);
-    const validIndexList = new Int32Array(vertexCount);
     let validCount = 0;
 
-    for (let i = 0; i < vertexCount; i++) {
-      const depth =
-        view[0] * matrices[i * 16 + 12] +
-        view[1] * matrices[i * 16 + 13] +
-        view[2] * matrices[i * 16 + 14] +
-        view[3];
-      if (hashed || (depth < 0 && matrices[i * 16 + 15] > threshold * depth)) {
+    for (let i = 0, j = 0; i < vertexCount; i++, j += 4) {
+      const depth = v0 * centers[j] + v1 * centers[j + 1] + v2 * centers[j + 2] + v3;
+      if (hashed || (depth < 0 && centers[j + 3] > threshold * depth)) {
         depthList[validCount] = depth;
         validIndexList[validCount] = i;
         validCount++;
@@ -166,12 +183,13 @@ function createSortWorker(self) {
 
     const depthRange = maxDepth - minDepth || 1;
     const depthInv = (256 * 256 - 1) / depthRange;
-    const counts0 = new Uint32Array(256 * 256);
+    counts0.fill(0);
     for (let i = 0; i < validCount; i++) {
-      sizeList[i] = ((depthList[i] - minDepth) * depthInv) | 0;
-      counts0[sizeList[i]]++;
+      const bucket = ((depthList[i] - minDepth) * depthInv) | 0;
+      sizeList[i] = bucket;
+      counts0[bucket]++;
     }
-    const starts0 = new Uint32Array(256 * 256);
+    starts0[0] = 0;
     for (let i = 1; i < 256 * 256; i++) {
       starts0[i] = starts0[i - 1] + counts0[i - 1];
     }
@@ -184,24 +202,131 @@ function createSortWorker(self) {
 
   self.onmessage = (e) => {
     if (e.data.method === 'push') {
-      const newMatrices = new Float32Array(e.data.matrices);
-      const needed = offset + newMatrices.length;
-      if (matrices === null) {
-        matrices = new Float32Array(Math.max(e.data.length || 0, needed));
-      } else if (needed > matrices.length) {
-        const grown = new Float32Array(Math.max(matrices.length * 2, needed));
-        grown.set(matrices.subarray(0, offset), 0);
-        matrices = grown;
+      const newCenters = new Float32Array(e.data.centers);
+      const needed = offset + newCenters.length;
+      if (centers === null) {
+        centers = new Float32Array(Math.max(e.data.length || 0, needed));
+      } else if (needed > centers.length) {
+        const grown = new Float32Array(Math.max(centers.length * 2, needed));
+        grown.set(centers.subarray(0, offset), 0);
+        centers = grown;
       }
-      matrices.set(newMatrices, offset);
-      offset += newMatrices.length;
+      centers.set(newCenters, offset);
+      offset += newCenters.length;
     } else if (e.data.method === 'sort') {
-      if (matrices !== null && offset > 0) {
-        const indices = sortSplats(new Float32Array(e.data.view), e.data.hashed);
+      if (centers !== null && offset > 0) {
+        const indices = sortSplats(
+          new Float32Array(e.data.view),
+          e.data.hashed,
+          e.data.cullThreshold
+        );
         self.postMessage({ indices, key: e.data.key }, [indices.buffer]);
       }
     }
   };
+}
+
+// Lightweight zero-dependency ZIP archive reader (supports STORE and DEFLATE)
+async function parseZipArchive(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+
+  // Locate End of Central Directory record (0x06054b50)
+  const minEocd = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocd; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('Invalid SOG archive: ZIP End of Central Directory not found');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+  const files = new Map();
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (view.getUint32(cdOffset, true) !== 0x02014b50) {
+      throw new Error('Invalid SOG archive: bad Central Directory header');
+    }
+    const compressionMethod = view.getUint16(cdOffset + 10, true);
+    const compressedSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+
+    const filename = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const rawSlice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+    if (compressionMethod === 0) {
+      files.set(filename, rawSlice);
+    } else if (compressionMethod === 8) {
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      writer.write(rawSlice);
+      writer.close();
+      const outBuf = await new Response(ds.readable).arrayBuffer();
+      files.set(filename, new Uint8Array(outBuf));
+    } else {
+      throw new Error(`Unsupported ZIP compression method (${compressionMethod}) for ${filename}`);
+    }
+  }
+
+  return files;
+}
+
+// Decode a WebP byte slice to raw unpremultiplied RGBA8 bytes using WebGL2 FBO readPixels
+async function decodeWebpUnpremultiplied(renderer, webpBytes) {
+  const blob = new Blob([webpBytes], { type: 'image/webp' });
+  const bitmap = await createImageBitmap(blob, {
+    premultiplyAlpha: 'none',
+    colorSpaceConversion: 'none',
+  });
+  const width = bitmap.width;
+  const height = bitmap.height;
+
+  const gl = renderer.getContext();
+  const prevFbo = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+  const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  const prevFlipY = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
+  const prevPremult = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+  const prevColorConv = gl.getParameter(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL);
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+
+  const pixels = new Uint8Array(width * height * 4);
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
+  gl.bindTexture(gl.TEXTURE_2D, prevTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, prevFlipY);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, prevPremult);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, prevColorConv);
+  gl.deleteFramebuffer(fbo);
+  gl.deleteTexture(tex);
+  bitmap.close();
+  renderer.resetState();
+
+  return pixels;
 }
 
 class SharpSplatLoader extends THREE.Loader {
@@ -209,6 +334,7 @@ class SharpSplatLoader extends THREE.Loader {
     super(...args);
     this.gl = null;
     this.chunkSize = 65536;
+    this.excludeBox = null;
   }
 
   load(url, onLoad, onProgress, onError) {
@@ -224,13 +350,18 @@ class SharpSplatLoader extends THREE.Loader {
       url: this.manager.resolveURL(url),
       worker,
       manager: this.manager,
-      update: (target, camera, hashed) => updateSplat(camera, shared, target, hashed),
+      update: (target, camera, hashed, cullThreshold) =>
+        updateSplat(camera, shared, target, hashed, cullThreshold),
       connect: (target) => connectSplat(shared, target),
       loading: false,
       loaded: false,
+      loadedListeners: new Set(),
       loadedVertexCount: 0,
       chunkSize: this.chunkSize,
+      excludeBox: this.excludeBox,
+      format: 'splat',
       rawBuffer: null,
+      sogData: null,
       numVertices: 0,
       rowLength: 32,
       maxVertexes: 0,
@@ -259,16 +390,53 @@ async function initSharedSplat(shared) {
 
   // Read the full decompressed ArrayBuffer so gzip/br Content-Length never truncates vertices
   const rawBuffer = await response.arrayBuffer();
-  shared.rawBuffer = rawBuffer;
-  shared.numVertices = Math.floor(rawBuffer.byteLength / shared.rowLength);
+  const headerBytes = new Uint8Array(rawBuffer, 0, Math.min(4, rawBuffer.byteLength));
+  const isZip =
+    headerBytes.length >= 4 &&
+    headerBytes[0] === 0x50 &&
+    headerBytes[1] === 0x4b &&
+    headerBytes[2] === 0x03 &&
+    headerBytes[3] === 0x04;
+
+  if (isZip || shared.url.toLowerCase().endsWith('.sog')) {
+    shared.format = 'sog';
+    const files = await parseZipArchive(rawBuffer);
+    const metaBytes = files.get('meta.json');
+    if (!metaBytes) throw new Error('Invalid SOG archive: missing meta.json');
+    const meta = JSON.parse(new TextDecoder('utf-8').decode(metaBytes));
+    shared.numVertices = meta.count;
+
+    const [meansL, meansU, quats, scales, sh0] = await Promise.all([
+      decodeWebpUnpremultiplied(shared.gl, files.get(meta.means.files[0])),
+      decodeWebpUnpremultiplied(shared.gl, files.get(meta.means.files[1])),
+      decodeWebpUnpremultiplied(shared.gl, files.get(meta.quats.files[0])),
+      decodeWebpUnpremultiplied(shared.gl, files.get(meta.scales.files[0])),
+      decodeWebpUnpremultiplied(shared.gl, files.get(meta.sh0.files[0])),
+    ]);
+
+    shared.sogData = {
+      meta,
+      meansL,
+      meansU,
+      quats,
+      scales,
+      sh0,
+    };
+  } else {
+    shared.format = 'splat';
+    shared.rawBuffer = rawBuffer;
+    shared.numVertices = Math.floor(rawBuffer.byteLength / shared.rowLength);
+  }
 
   const context = shared.gl.getContext();
   const maxTextureSize = context.getParameter(context.MAX_TEXTURE_SIZE);
   shared.maxVertexes = maxTextureSize * maxTextureSize;
   if (shared.numVertices > shared.maxVertexes) shared.numVertices = shared.maxVertexes;
 
-  shared.bufferTextureWidth = maxTextureSize;
-  shared.bufferTextureHeight = Math.floor((shared.numVertices - 1) / maxTextureSize) + 1;
+  const preferredWidth = Math.min(maxTextureSize, 4096);
+  shared.bufferTextureWidth =
+    shared.numVertices <= preferredWidth * maxTextureSize ? preferredWidth : maxTextureSize;
+  shared.bufferTextureHeight = Math.floor((shared.numVertices - 1) / shared.bufferTextureWidth) + 1;
   shared.centerAndScaleData = new Float32Array(shared.bufferTextureWidth * shared.bufferTextureHeight * 4);
   shared.covAndColorData = new Uint32Array(shared.bufferTextureWidth * shared.bufferTextureHeight * 4);
 
@@ -298,41 +466,50 @@ async function uploadAllSplats(shared) {
   shared.loading = true;
   const totalVertices = shared.numVertices;
   const chunkSize = shared.chunkSize;
-  const rawBytes = new Uint8Array(shared.rawBuffer);
+  const rawBytes = shared.format === 'splat' ? new Uint8Array(shared.rawBuffer) : null;
 
   let processed = 0;
   while (processed < totalVertices) {
     const count = Math.min(chunkSize, totalVertices - processed);
-    const byteStart = processed * shared.rowLength;
-    const byteEnd = byteStart + count * shared.rowLength;
-    const slice = rawBytes.slice(byteStart, byteEnd);
-    const matrices = pushSplatBuffer(shared, slice.buffer, count);
+    let centers;
+    if (shared.format === 'sog') {
+      centers = pushSogChunk(shared, processed, count);
+    } else {
+      const byteStart = processed * shared.rowLength;
+      const byteEnd = byteStart + count * shared.rowLength;
+      const slice = rawBytes.slice(byteStart, byteEnd);
+      centers = pushSplatBuffer(shared, slice.buffer, count);
+    }
 
     shared.worker.postMessage(
       {
         method: 'push',
         src: shared.url,
-        length: totalVertices * 16,
-        matrices: matrices.buffer,
+        length: totalVertices * 4,
+        centers: centers.buffer,
       },
-      [matrices.buffer]
+      [centers.buffer]
     );
 
     processed += count;
-    // Yield briefly between chunks so initial frames stay responsive while loading all 427k splats
+    // Yield briefly between chunks so initial frames stay responsive while streaming splats
     if (processed < totalVertices) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
   shared.rawBuffer = null;
+  shared.sogData = null;
   shared.loaded = true;
+  shared.loadedListeners.forEach((cb) => cb());
+  shared.loadedListeners.clear();
   shared.manager.itemEnd(shared.url);
 }
 
-function updateSplat(camera, shared, target, hashed) {
+function updateSplat(camera, shared, target, hashed, cullThreshold) {
   if (!target) return;
   camera.updateMatrixWorld();
+  target.updateMatrixWorld();
   shared.gl.getCurrentViewport(target.viewport);
   target.material.viewport.x = target.viewport.z;
   target.material.viewport.y = target.viewport.w;
@@ -340,13 +517,38 @@ function updateSplat(camera, shared, target, hashed) {
 
   if (target.ready) {
     if (hashed && target.sorted) return;
+
+    _mvMatrix.multiplyMatrices(camera.matrixWorldInverse, target.matrixWorld);
+    const e = _mvMatrix.elements;
+    const v0 = e[2];
+    const v1 = -e[6];
+    const v2 = e[10];
+    const v3 = e[14];
+
+    // Skip redundant sorts when the camera and detail budget are unchanged and all chunks are loaded
+    if (
+      shared.loaded &&
+      target.lastView &&
+      target.sortedVertexCount === shared.loadedVertexCount &&
+      target.lastCullThreshold === cullThreshold
+    ) {
+      const lv = target.lastView;
+      if (
+        Math.abs(v0 - lv[0]) < 1e-4 &&
+        Math.abs(v1 - lv[1]) < 1e-4 &&
+        Math.abs(v2 - lv[2]) < 1e-4 &&
+        Math.abs(v3 - lv[3]) < 1e-4
+      ) {
+        return;
+      }
+    }
+
     target.ready = false;
-    const view = new Float32Array([
-      target.modelViewMatrix.elements[2],
-      -target.modelViewMatrix.elements[6],
-      target.modelViewMatrix.elements[10],
-      target.modelViewMatrix.elements[14],
-    ]);
+    target.lastView = [v0, v1, v2, v3];
+    target.sortedVertexCount = shared.loadedVertexCount;
+    target.lastCullThreshold = cullThreshold;
+
+    const view = new Float32Array([v0, v1, v2, v3]);
     shared.worker.postMessage(
       {
         method: 'sort',
@@ -354,6 +556,7 @@ function updateSplat(camera, shared, target, hashed) {
         key: target.uuid,
         view: view.buffer,
         hashed,
+        cullThreshold,
       },
       [view.buffer]
     );
@@ -364,6 +567,8 @@ function updateSplat(camera, shared, target, hashed) {
 function connectSplat(shared, target) {
   if (!shared.loading) uploadAllSplats(shared);
   target.ready = false;
+  target.lastView = null;
+  target.sortedVertexCount = 0;
   target.viewport = new THREE.Vector4();
 
   const splatIndexArray = new Uint32Array(shared.bufferTextureWidth * shared.bufferTextureHeight);
@@ -423,74 +628,8 @@ function connectSplat(shared, target) {
   };
 }
 
-function pushSplatBuffer(shared, buffer, vertexCount) {
+function uploadTextureRows(shared, vertexCount) {
   const context = shared.gl.getContext();
-  if (shared.loadedVertexCount + vertexCount > shared.maxVertexes) {
-    vertexCount = shared.maxVertexes - shared.loadedVertexCount;
-  }
-  if (vertexCount <= 0) throw new Error('Failed to parse splat buffer');
-
-  const u_buffer = new Uint8Array(buffer);
-  const f_buffer = new Float32Array(buffer);
-  const matrices = new Float32Array(vertexCount * 16);
-  const covAndColorData_uint8 = new Uint8Array(shared.covAndColorData.buffer);
-  const covAndColorData_int16 = new Int16Array(shared.covAndColorData.buffer);
-  const covIndexes = [0, 1, 2, 5, 6, 10];
-  const quat = new THREE.Quaternion();
-  const center = new THREE.Vector3();
-  const scale = new THREE.Vector3();
-  const mtx = new THREE.Matrix4();
-  const mtxT = new THREE.Matrix4();
-
-  for (let i = 0; i < vertexCount; i++) {
-    quat.set(
-      -(u_buffer[32 * i + 28 + 1] - 128) / 128.0,
-      (u_buffer[32 * i + 28 + 2] - 128) / 128.0,
-      (u_buffer[32 * i + 28 + 3] - 128) / 128.0,
-      -(u_buffer[32 * i + 28 + 0] - 128) / 128.0
-    );
-    quat.invert();
-
-    center.set(f_buffer[8 * i + 0], f_buffer[8 * i + 1], -f_buffer[8 * i + 2]);
-    scale.set(f_buffer[8 * i + 3 + 0], f_buffer[8 * i + 3 + 1], f_buffer[8 * i + 3 + 2]);
-
-    mtx.makeRotationFromQuaternion(quat);
-    mtx.transpose();
-    mtx.scale(scale);
-    mtxT.copy(mtx);
-    mtx.transpose();
-    mtx.premultiply(mtxT);
-    mtx.setPosition(center);
-
-    let maxValue = 0.0;
-    for (let j = 0; j < covIndexes.length; j++) {
-      const absVal = Math.abs(mtx.elements[covIndexes[j]]);
-      if (absVal > maxValue) maxValue = absVal;
-    }
-    const invMax = maxValue > 0 ? 32767.0 / maxValue : 0;
-
-    let destOffset = shared.loadedVertexCount * 4 + i * 4;
-    shared.centerAndScaleData[destOffset + 0] = center.x;
-    shared.centerAndScaleData[destOffset + 1] = -center.y;
-    shared.centerAndScaleData[destOffset + 2] = center.z;
-    shared.centerAndScaleData[destOffset + 3] = maxValue / 32767.0;
-
-    destOffset = shared.loadedVertexCount * 8 + i * 4 * 2;
-    for (let j = 0; j < covIndexes.length; j++) {
-      covAndColorData_int16[destOffset + j] = mtx.elements[covIndexes[j]] * invMax;
-    }
-
-    // Store raw sRGB bytes untouched; exact float sRGB->linear happens in the fragment shader.
-    destOffset = shared.loadedVertexCount * 16 + (i * 4 + 3) * 4;
-    covAndColorData_uint8[destOffset + 0] = u_buffer[32 * i + 24 + 0];
-    covAndColorData_uint8[destOffset + 1] = u_buffer[32 * i + 24 + 1];
-    covAndColorData_uint8[destOffset + 2] = u_buffer[32 * i + 24 + 2];
-    covAndColorData_uint8[destOffset + 3] = u_buffer[32 * i + 24 + 3];
-
-    mtx.elements[15] = (Math.max(scale.x, scale.y, scale.z) * u_buffer[32 * i + 24 + 3]) / 255.0;
-    for (let j = 0; j < 16; j++) matrices[i * 16 + j] = mtx.elements[j];
-  }
-
   let remaining = vertexCount;
   while (remaining > 0) {
     let width = 0;
@@ -548,8 +687,208 @@ function pushSplatBuffer(shared, buffer, vertexCount) {
     shared.loadedVertexCount += width * height;
     remaining -= width * height;
   }
+}
 
-  return matrices;
+function unlog(v) {
+  return Math.sign(v) * (Math.exp(Math.abs(v)) - 1);
+}
+
+function pushSogChunk(shared, startIndex, vertexCount) {
+  if (shared.loadedVertexCount + vertexCount > shared.maxVertexes) {
+    vertexCount = shared.maxVertexes - shared.loadedVertexCount;
+  }
+  if (vertexCount <= 0) throw new Error('Failed to parse SOG chunk');
+
+  const { meta, meansL, meansU, quats, scales, sh0 } = shared.sogData;
+  const minX = meta.means.mins[0];
+  const minY = meta.means.mins[1];
+  const minZ = meta.means.mins[2];
+  const rangeX = (meta.means.maxs[0] - minX) / 65535.0;
+  const rangeY = (meta.means.maxs[1] - minY) / 65535.0;
+  const rangeZ = (meta.means.maxs[2] - minZ) / 65535.0;
+
+  // Pre-exponentiate the 256-entry scale codebook and convert SH0 codebook to 8-bit sRGB
+  if (!meta._expScaleCb) {
+    meta._expScaleCb = Float32Array.from(meta.scales.codebook, (v) => Math.exp(v));
+    meta._srgbSh0Cb = Uint8Array.from(meta.sh0.codebook, (v) => {
+      const c = Math.round((0.5 + SH_C0 * v) * 255);
+      return c < 0 ? 0 : c > 255 ? 255 : c;
+    });
+  }
+  const expScaleCb = meta._expScaleCb;
+  const srgbSh0Cb = meta._srgbSh0Cb;
+
+  const centers = new Float32Array(vertexCount * 4);
+  const covAndColorData_uint8 = new Uint8Array(shared.covAndColorData.buffer);
+  const covAndColorData_int16 = new Int16Array(shared.covAndColorData.buffer);
+  const covIndexes = [0, 1, 2, 5, 6, 10];
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const mtx = new THREE.Matrix4();
+  const mtxT = new THREE.Matrix4();
+
+  for (let i = 0; i < vertexCount; i++) {
+    const o = (startIndex + i) * 4;
+
+    const qx = meansL[o] | (meansU[o] << 8);
+    const qy = meansL[o + 1] | (meansU[o + 1] << 8);
+    const qz = meansL[o + 2] | (meansU[o + 2] << 8);
+    const cx = unlog(minX + qx * rangeX);
+    const cy = unlog(minY + qy * rangeY);
+    const cz = -unlog(minZ + qz * rangeZ);
+
+    // Decode PlayCanvas SOG v2 smallest-three quaternion [rw, rx, ry, rz]
+    const mode = quats[o + 3] - 252;
+    const qa = (quats[o] / 255.0 - 0.5) * SQRT2;
+    const qb = (quats[o + 1] / 255.0 - 0.5) * SQRT2;
+    const qc = (quats[o + 2] / 255.0 - 0.5) * SQRT2;
+    const qd = Math.sqrt(Math.max(0.0, 1.0 - (qa * qa + qb * qb + qc * qc)));
+
+    let rw, rx, ry, rz;
+    if (mode === 0) {
+      rw = qd; rx = qa; ry = qb; rz = qc;
+    } else if (mode === 1) {
+      rw = qa; rx = qd; ry = qb; rz = qc;
+    } else if (mode === 2) {
+      rw = qa; rx = qb; ry = qd; rz = qc;
+    } else {
+      rw = qa; rx = qb; ry = qc; rz = qd;
+    }
+
+    // Match the exact quaternion axis mapping used by the .splat loader
+    quat.set(-rx, ry, rz, -rw);
+    quat.normalize();
+    quat.invert();
+
+    const sx = expScaleCb[scales[o]];
+    const sy = expScaleCb[scales[o + 1]];
+    const sz = expScaleCb[scales[o + 2]];
+    scale.set(sx, sy, sz);
+
+    mtx.makeRotationFromQuaternion(quat);
+    mtx.transpose();
+    mtx.scale(scale);
+    mtxT.copy(mtx);
+    mtx.transpose();
+    mtx.premultiply(mtxT);
+
+    let maxValue = 0.0;
+    for (let j = 0; j < covIndexes.length; j++) {
+      const absVal = Math.abs(mtx.elements[covIndexes[j]]);
+      if (absVal > maxValue) maxValue = absVal;
+    }
+    const invMax = maxValue > 0 ? 32767.0 / maxValue : 0;
+
+    let destOffset = shared.loadedVertexCount * 4 + i * 4;
+    shared.centerAndScaleData[destOffset + 0] = cx;
+    shared.centerAndScaleData[destOffset + 1] = -cy;
+    shared.centerAndScaleData[destOffset + 2] = cz;
+    shared.centerAndScaleData[destOffset + 3] = maxValue / 32767.0;
+
+    destOffset = shared.loadedVertexCount * 8 + i * 8;
+    for (let j = 0; j < covIndexes.length; j++) {
+      covAndColorData_int16[destOffset + j] = mtx.elements[covIndexes[j]] * invMax;
+    }
+
+    let alphaByte = sh0[o + 3];
+    const ex = shared.excludeBox;
+    if (
+      ex &&
+      cx >= ex.min[0] && cx <= ex.max[0] &&
+      -cy >= ex.min[1] && -cy <= ex.max[1] &&
+      cz >= ex.min[2] && cz <= ex.max[2]
+    ) {
+      alphaByte = 0;
+    }
+    destOffset = shared.loadedVertexCount * 16 + (i * 4 + 3) * 4;
+    covAndColorData_uint8[destOffset + 0] = srgbSh0Cb[sh0[o]];
+    covAndColorData_uint8[destOffset + 1] = srgbSh0Cb[sh0[o + 1]];
+    covAndColorData_uint8[destOffset + 2] = srgbSh0Cb[sh0[o + 2]];
+    covAndColorData_uint8[destOffset + 3] = alphaByte;
+
+    const cOff = i * 4;
+    centers[cOff + 0] = cx;
+    centers[cOff + 1] = cy;
+    centers[cOff + 2] = cz;
+    centers[cOff + 3] = (Math.max(sx, sy, sz) * alphaByte) / 255.0;
+  }
+
+  uploadTextureRows(shared, vertexCount);
+  return centers;
+}
+
+function pushSplatBuffer(shared, buffer, vertexCount) {
+  if (shared.loadedVertexCount + vertexCount > shared.maxVertexes) {
+    vertexCount = shared.maxVertexes - shared.loadedVertexCount;
+  }
+  if (vertexCount <= 0) throw new Error('Failed to parse splat buffer');
+
+  const u_buffer = new Uint8Array(buffer);
+  const f_buffer = new Float32Array(buffer);
+  const centers = new Float32Array(vertexCount * 4);
+  const covAndColorData_uint8 = new Uint8Array(shared.covAndColorData.buffer);
+  const covAndColorData_int16 = new Int16Array(shared.covAndColorData.buffer);
+  const covIndexes = [0, 1, 2, 5, 6, 10];
+  const quat = new THREE.Quaternion();
+  const center = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+  const mtx = new THREE.Matrix4();
+  const mtxT = new THREE.Matrix4();
+
+  for (let i = 0; i < vertexCount; i++) {
+    quat.set(
+      -(u_buffer[32 * i + 28 + 1] - 128) / 128.0,
+      (u_buffer[32 * i + 28 + 2] - 128) / 128.0,
+      (u_buffer[32 * i + 28 + 3] - 128) / 128.0,
+      -(u_buffer[32 * i + 28 + 0] - 128) / 128.0
+    );
+    quat.normalize();
+    quat.invert();
+
+    center.set(f_buffer[8 * i + 0], f_buffer[8 * i + 1], -f_buffer[8 * i + 2]);
+    scale.set(f_buffer[8 * i + 3 + 0], f_buffer[8 * i + 3 + 1], f_buffer[8 * i + 3 + 2]);
+
+    mtx.makeRotationFromQuaternion(quat);
+    mtx.transpose();
+    mtx.scale(scale);
+    mtxT.copy(mtx);
+    mtx.transpose();
+    mtx.premultiply(mtxT);
+
+    let maxValue = 0.0;
+    for (let j = 0; j < covIndexes.length; j++) {
+      const absVal = Math.abs(mtx.elements[covIndexes[j]]);
+      if (absVal > maxValue) maxValue = absVal;
+    }
+    const invMax = maxValue > 0 ? 32767.0 / maxValue : 0;
+
+    let destOffset = shared.loadedVertexCount * 4 + i * 4;
+    shared.centerAndScaleData[destOffset + 0] = center.x;
+    shared.centerAndScaleData[destOffset + 1] = -center.y;
+    shared.centerAndScaleData[destOffset + 2] = center.z;
+    shared.centerAndScaleData[destOffset + 3] = maxValue / 32767.0;
+
+    destOffset = shared.loadedVertexCount * 8 + i * 4 * 2;
+    for (let j = 0; j < covIndexes.length; j++) {
+      covAndColorData_int16[destOffset + j] = mtx.elements[covIndexes[j]] * invMax;
+    }
+
+    // Store raw sRGB bytes untouched; exact float sRGB->linear happens in the fragment shader.
+    destOffset = shared.loadedVertexCount * 16 + (i * 4 + 3) * 4;
+    covAndColorData_uint8[destOffset + 0] = u_buffer[32 * i + 24 + 0];
+    covAndColorData_uint8[destOffset + 1] = u_buffer[32 * i + 24 + 1];
+    covAndColorData_uint8[destOffset + 2] = u_buffer[32 * i + 24 + 2];
+    covAndColorData_uint8[destOffset + 3] = u_buffer[32 * i + 24 + 3];
+
+    const cOff = i * 4;
+    centers[cOff + 0] = center.x;
+    centers[cOff + 1] = center.y;
+    centers[cOff + 2] = center.z;
+    centers[cOff + 3] = (Math.max(scale.x, scale.y, scale.z) * u_buffer[32 * i + 24 + 3]) / 255.0;
+  }
+
+  uploadTextureRows(shared, vertexCount);
+  return centers;
 }
 
 export default function OfficeSplat({
@@ -557,8 +896,11 @@ export default function OfficeSplat({
   toneMapped = false,
   alphaTest = 0,
   alphaHash = false,
-  chunkSize = 65536,
+  chunkSize = 131072,
   blurFloor = 0.10,
+  cullThreshold = 0.00001,
+  excludeBox = null,
+  onLoaded = null,
   ...props
 }) {
   const ref = useRef(null);
@@ -568,15 +910,30 @@ export default function OfficeSplat({
   const shared = useLoader(SharpSplatLoader, src, (loader) => {
     loader.gl = gl;
     loader.chunkSize = chunkSize;
+    loader.excludeBox = excludeBox;
   });
 
-  useLayoutEffect(() => shared.connect(ref.current), [shared, src]);
-  useFrame(() => shared.update(ref.current, camera, alphaHash));
+  useLayoutEffect(() => {
+    const cleanup = shared.connect(ref.current);
+    if (onLoaded) {
+      if (shared.loaded) {
+        onLoaded();
+      } else {
+        shared.loadedListeners.add(onLoaded);
+      }
+    }
+    return () => {
+      if (onLoaded) shared.loadedListeners.delete(onLoaded);
+      cleanup?.();
+    };
+  }, [shared, src, onLoaded]);
+
+  useFrame(() => shared.update(ref.current, camera, alphaHash, cullThreshold));
 
   return (
-    <mesh ref={ref} frustumCulled={false} {...props}>
+    <mesh ref={ref} frustumCulled={false} renderOrder={0} {...props}>
       <sharpSplatMaterial
-        key={`${src}/${alphaTest}/${alphaHash}/${blurFloor}`}
+        key={`${src}/${alphaTest}/${alphaHash}`}
         transparent={!alphaHash}
         depthTest={true}
         alphaTest={alphaHash ? 0 : alphaTest}

@@ -8,6 +8,7 @@ export default function useOctree(
     position = [0, 0, 0],
     rotation = [0, 0, 0],
     scale = 1,
+    boxes = null,
     safetyFloor = null,
   } = {}
 ) {
@@ -17,19 +18,34 @@ export default function useOctree(
   const floorWidth = safetyFloor?.width ?? 14;
   const floorDepth = safetyFloor?.depth ?? 14;
   const floorCenterX = safetyFloor?.centerX ?? 0;
-  const floorCenterZ = safetyFloor?.centerZ ?? -3;
+  const floorCenterZ = safetyFloor?.centerZ ?? 0;
 
   const octree = useMemo(() => {
     const root = new THREE.Group();
 
-    const collider = scene.clone(true);
-    collider.position.set(px, py, pz);
-    collider.rotation.set(rx, ry, rz);
-    collider.scale.setScalar(scale);
-    root.add(collider);
+    if (scene) {
+      const collider = scene.clone(true);
+      collider.position.set(px, py, pz);
+      collider.rotation.set(rx, ry, rz);
+      collider.scale.setScalar(scale);
+      root.add(collider);
+    }
 
-    // Seal any reconstructed-mesh floor holes (such as occluded gaps behind the desk)
-    // with a continuous world-space floor plane at the room's ground elevation.
+    if (Array.isArray(boxes) && boxes.length > 0) {
+      for (const box of boxes) {
+        const [minX, minY, minZ] = box.min;
+        const [maxX, maxY, maxZ] = box.max;
+        const sx = maxX - minX;
+        const sy = maxY - minY;
+        const sz = maxZ - minZ;
+        if (sx <= 0 || sy <= 0 || sz <= 0) continue;
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz));
+        mesh.position.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+        root.add(mesh);
+      }
+    }
+
+    // Continuous world-space floor plane at the room's ground elevation.
     if (floorY !== null) {
       const floorGeometry = new THREE.PlaneGeometry(floorWidth, floorDepth, 14, 14);
       const floorMesh = new THREE.Mesh(floorGeometry);
@@ -40,7 +56,7 @@ export default function useOctree(
 
     root.updateMatrixWorld(true);
     return new Octree().fromGraphNode(root);
-  }, [scene, px, py, pz, rx, ry, rz, scale, floorY, floorWidth, floorDepth, floorCenterX, floorCenterZ]);
+  }, [scene, px, py, pz, rx, ry, rz, scale, boxes, floorY, floorWidth, floorDepth, floorCenterX, floorCenterZ]);
 
   return octree;
 }

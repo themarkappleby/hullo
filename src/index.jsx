@@ -5,9 +5,10 @@ import Landing from './views/Landing';
 import Meeting from './views/Meeting';
 import Spinner from './components/Spinner';
 import HulloParticipant from './HulloParticipant';
+import { ROOM_SPAWN } from './views/Meeting/Stage';
 
 const PERMISSIONS_MSG = 'To participate in a meeting, please allow camera and microphone access.'
-const DEFAULT_POSITION = [-0.06727645665744926, 1.4985016584396327, -0.06728071925570354]
+const DEFAULT_POSITION = [ROOM_SPAWN.x, ROOM_SPAWN.y + 0.75, ROOM_SPAWN.z]
 const IS_PREVIEW = new URLSearchParams(window.location.search).has('preview')
 
 const App = () => {

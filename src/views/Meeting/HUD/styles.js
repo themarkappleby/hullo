@@ -123,6 +123,75 @@ const styles = {
         border-radius: 8px;
         font-family: monospace;
     `,
+    qualityDock: css`
+        position: absolute;
+        left: 20px;
+        bottom: 20px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        z-index: 6;
+        pointer-events: auto;
+        transition: opacity 0.2s ease;
+        &.subtle {
+            opacity: 0.62;
+            pointer-events: none;
+        }
+    `,
+    qualityPill: css`
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(24, 24, 27, 0.86);
+        color: #f4f4f5;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        &:hover {
+            background: rgba(39, 39, 42, 0.94);
+        }
+    `,
+    fpsBadge: css`
+        color: #a1a1aa;
+        font-variant-numeric: tabular-nums;
+    `,
+    qualityMenu: css`
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 5px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(24, 24, 27, 0.94);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    `,
+    qualityOption: css`
+        padding: 5px 11px;
+        border: none;
+        border-radius: 999px;
+        background: transparent;
+        color: #d4d4d8;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        &:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #ffffff;
+        }
+        &.active {
+            background: #38bdf8;
+            color: #09090b;
+            font-weight: 600;
+        }
+    `,
 }
 
 export default styles;
