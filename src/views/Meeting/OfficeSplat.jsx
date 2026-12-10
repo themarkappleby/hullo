@@ -651,6 +651,16 @@ function uploadTextureRows(shared, vertexCount) {
     const centerProps = shared.gl.properties.get(shared.centerAndScaleTexture);
     const covProps = shared.gl.properties.get(shared.covAndColorTexture);
     if (centerProps?.__webglTexture && covProps?.__webglTexture) {
+      const prevFlipY = context.getParameter(context.UNPACK_FLIP_Y_WEBGL);
+      const prevPremult = context.getParameter(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+      const prevColorConv = context.getParameter(context.UNPACK_COLORSPACE_CONVERSION_WEBGL);
+      const prevAlignment = context.getParameter(context.UNPACK_ALIGNMENT);
+
+      context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, false);
+      context.pixelStorei(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      context.pixelStorei(context.UNPACK_COLORSPACE_CONVERSION_WEBGL, context.NONE);
+      context.pixelStorei(context.UNPACK_ALIGNMENT, 4);
+
       context.bindTexture(context.TEXTURE_2D, centerProps.__webglTexture);
       context.texSubImage2D(
         context.TEXTURE_2D,
@@ -678,6 +688,11 @@ function uploadTextureRows(shared, vertexCount) {
         shared.covAndColorData,
         shared.loadedVertexCount * 4
       );
+
+      context.pixelStorei(context.UNPACK_FLIP_Y_WEBGL, prevFlipY);
+      context.pixelStorei(context.UNPACK_PREMULTIPLY_ALPHA_WEBGL, prevPremult);
+      context.pixelStorei(context.UNPACK_COLORSPACE_CONVERSION_WEBGL, prevColorConv);
+      context.pixelStorei(context.UNPACK_ALIGNMENT, prevAlignment);
       shared.gl.resetState();
     } else {
       shared.centerAndScaleTexture.needsUpdate = true;

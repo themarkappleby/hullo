@@ -9,7 +9,7 @@ import FloorReticle from './FloorReticle'
 const HEIGHT = 1.30; // Standing eye height = RADIUS (0.35) + HEIGHT (1.30) = 1.65m
 const RADIUS = 0.35;
 const SPAWN_X = -0.75;
-const SPAWN_Y = 0.45;
+const SPAWN_Y = 0.35; // Rests flush on y=0 floor for a seamless transition from LandingAvatarScene
 const SPAWN_Z = -0.5;
 const GRAVITY = 30;
 const FRAME_STEPS = 5;

@@ -1,4 +1,4 @@
-import { StrictMode, Suspense, useState } from 'react'
+import { StrictMode, Suspense, useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 import Landing from './views/Landing';
@@ -8,14 +8,43 @@ import HulloParticipant from './HulloParticipant';
 
 const PERMISSIONS_MSG = 'To participate in a meeting, please allow camera and microphone access.'
 const DEFAULT_POSITION = [-0.06727645665744926, 1.65, -0.06728071925570354]
-const IS_PREVIEW = new URLSearchParams(window.location.search).has('preview')
+const urlParams = new URLSearchParams(window.location.search)
+const IS_PREVIEW = urlParams.has('preview')
+const IS_DEMO_JOIN = urlParams.has('demo')
+const IS_LOCALHOST = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+
+function createLocalFallbackStream() {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 426
+    const ctx = canvas.getContext('2d')
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height)
+      grad.addColorStop(0, '#111827')
+      grad.addColorStop(1, '#1f2937')
+      ctx.fillStyle = grad
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '600 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+      ctx.fillText('No Camera', canvas.width / 2, canvas.height / 2)
+    }
+    if (typeof canvas.captureStream === 'function') {
+      return canvas.captureStream(1)
+    }
+  } catch (_) {}
+  return typeof MediaStream !== 'undefined' ? new MediaStream() : null
+}
 
 const App = () => {
-  const [inMeeting, setInMeeting] = useState(IS_PREVIEW);
+  // 'landing' -> 'transitioning' (camera swings into avatar eyes & card fades) -> 'meeting'
+  const [phase, setPhase] = useState(IS_PREVIEW ? 'meeting' : 'landing');
   const [stream, setStream] = useState(null);
   const [participants, setParticipants] = useState([]);
   const [screenShare, setScreenShare] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [connecting, setConnecting] = useState(false);
 
   const addParticipant = (s) => {
     setParticipants((prevParticipants) => {
@@ -78,17 +107,39 @@ const App = () => {
     });
   };
 
+  const enterMeetingWithStream = (activeStream, meetingCode = null) => {
+    setConnecting(true);
+    const participant = new HulloParticipant(activeStream, meetingCode);
+    initLocalParticipant(participant, activeStream);
+    setParticipants([participant]);
+    registerParticipantEvents(participant);
+
+    const readyPromise = IS_LOCALHOST
+      ? Promise.race([
+          participant.initPeer(),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ])
+      : participant.initPeer();
+
+    readyPromise
+      .then(() => {
+        setConnecting(false);
+        setPhase('transitioning');
+      })
+      .catch((err) => {
+        console.error('Failed to connect to meeting:', err);
+        setConnecting(false);
+        if (IS_LOCALHOST) {
+          setPhase('transitioning');
+        }
+      });
+  };
+
   const startMeeting = () => {
     if (stream) {
-      setLoading(true);
-      const participant = new HulloParticipant(stream);
-      initLocalParticipant(participant, stream);
-      setParticipants([participant]);
-      registerParticipantEvents(participant);
-      participant.initPeer().then(() => {
-        setInMeeting(true);
-        setLoading(false);
-      });
+      enterMeetingWithStream(stream, null);
+    } else if (IS_LOCALHOST || IS_DEMO_JOIN) {
+      enterMeetingWithStream(createLocalFallbackStream(), null);
     } else {
       alert(PERMISSIONS_MSG);
     }
@@ -96,40 +147,42 @@ const App = () => {
 
   const joinMeeting = (meetingCode) => {
     if (stream) {
-      setLoading(true);
-      const participant = new HulloParticipant(stream, meetingCode);
-      initLocalParticipant(participant, stream);
-      setParticipants([participant]);
-      registerParticipantEvents(participant);
-      participant.initPeer().then(() => {
-        setInMeeting(true);
-        setLoading(false);
-      });
+      enterMeetingWithStream(stream, meetingCode);
+    } else if (IS_LOCALHOST || IS_DEMO_JOIN) {
+      enterMeetingWithStream(createLocalFallbackStream(), meetingCode);
     } else {
       alert(PERMISSIONS_MSG);
     }
   };
 
-  if (loading) {
-    return <Spinner />;
-  } else if (inMeeting) {
-    return (
-      <Meeting
-        participants={participants}
-        setParticipants={setParticipants}
-        screenShare={screenShare}
-        setScreenShare={setScreenShare}
-      />
-    );
-  } else {
-    return (
-      <Landing
-        onStart={startMeeting}
-        onJoin={joinMeeting}
-        onStream={(mediaStream) => setStream(mediaStream)}
-      />
-    );
-  }
+  const handleTransitionComplete = useCallback(() => {
+    setPhase('meeting');
+  }, []);
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        <Meeting
+          phase={phase}
+          localStream={stream}
+          onTransitionComplete={handleTransitionComplete}
+          participants={participants}
+          setParticipants={setParticipants}
+          screenShare={screenShare}
+          setScreenShare={setScreenShare}
+        />
+      </Suspense>
+      {phase !== 'meeting' && (
+        <Landing
+          onStart={startMeeting}
+          onJoin={joinMeeting}
+          onStream={(mediaStream) => setStream(mediaStream)}
+          connecting={connecting}
+          exiting={phase === 'transitioning'}
+        />
+      )}
+    </>
+  );
 };
 
 createRoot(document.getElementById('root')).render(

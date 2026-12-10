@@ -2,44 +2,49 @@ import { useEffect, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 
 // Quality tiers ordered from lightest (0: Min) to highest (4: Ultra).
-// Each tier scales both GPU pixel fill-rate (DPR) and Gaussian Splat count (cullThreshold),
-// while gently increasing blurFloor at lower splat counts to keep surfaces cohesive.
+// Ultra matches the original crisp [1.5, 2.0] DPR, 0.00001 cullThreshold, and 0.10 blurFloor.
+// Lower tiers primarily reduce canvas DPR while keeping splat culling gentle so walls/ceilings stay smooth.
 export const QUALITY_TIERS = [
   {
     id: 'min',
     label: 'Min',
-    dprMax: 0.60,
-    dprScale: 0.45,
-    cullThreshold: 0.0018,
-    blurFloor: 0.22,
+    dprMin: 0.65,
+    dprMax: 0.75,
+    dprScale: 0.65,
+    cullThreshold: 0.0008,
+    blurFloor: 0.15,
   },
   {
     id: 'low',
     label: 'Low',
-    dprMax: 0.80,
-    dprScale: 0.60,
-    cullThreshold: 0.0010,
-    blurFloor: 0.16,
+    dprMin: 0.80,
+    dprMax: 0.95,
+    dprScale: 0.80,
+    cullThreshold: 0.0004,
+    blurFloor: 0.13,
   },
   {
     id: 'medium',
     label: 'Medium',
-    dprMax: 1.15,
-    dprScale: 0.75,
-    cullThreshold: 0.0005,
-    blurFloor: 0.13,
-  },
-  {
-    id: 'high',
-    label: 'High',
-    dprMax: 1.50,
-    dprScale: 0.90,
+    dprMin: 1.00,
+    dprMax: 1.20,
+    dprScale: 1.00,
     cullThreshold: 0.00015,
     blurFloor: 0.11,
   },
   {
+    id: 'high',
+    label: 'High',
+    dprMin: 1.25,
+    dprMax: 1.50,
+    dprScale: 1.00,
+    cullThreshold: 0.00004,
+    blurFloor: 0.10,
+  },
+  {
     id: 'ultra',
     label: 'Ultra',
+    dprMin: 1.50,
     dprMax: 2.00,
     dprScale: 1.00,
     cullThreshold: 0.00001,
@@ -51,11 +56,11 @@ export const QUALITY_MODES = ['auto', ...QUALITY_TIERS.map((t) => t.id)];
 export const QUALITY_STORAGE_KEY = 'hullo-quality-mode';
 
 export function getInitialAutoTierIndex() {
-  if (typeof navigator === 'undefined') return 3;
+  if (typeof navigator === 'undefined') return 4;
   const cores = navigator.hardwareConcurrency || 8;
   const mem = navigator.deviceMemory || 8;
-  if (cores <= 4 || mem <= 4) return 2; // Medium
-  return 3; // High (promotes to Ultra if FPS stays >= 52)
+  if (cores <= 4 || mem <= 4) return 3; // High (1.25-1.5x)
+  return 4; // Ultra (1.5-2.0x, full original sharpness)
 }
 
 export function getStoredQualityMode() {
@@ -70,10 +75,10 @@ export function resolveQualitySettings(tierIndex, { preserveFullDpr = false } = 
   const clamped = Math.max(0, Math.min(QUALITY_TIERS.length - 1, tierIndex));
   const tier = QUALITY_TIERS[clamped];
   const nativeDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const fullNativeDpr = Math.min(2, Math.max(1, nativeDpr));
+  const fullNativeDpr = Math.min(2.0, Math.max(1.5, nativeDpr));
   const scaledDpr = preserveFullDpr
     ? fullNativeDpr
-    : Math.min(tier.dprMax, Math.max(0.45, nativeDpr * tier.dprScale));
+    : Math.min(tier.dprMax, Math.max(tier.dprMin, nativeDpr * tier.dprScale));
   const dpr = Math.round(scaledDpr * 20) / 20; // snap to 0.05 increments to avoid thrashing
   return {
     ...tier,
@@ -89,15 +94,16 @@ export function getTierIndexForMode(mode, autoTierIndex) {
 }
 
 const SAMPLE_WINDOW_SEC = 1.0;
-const SEVERE_FPS = 22;
-const LOW_FPS = 34;
-const HIGH_FPS = 52;
+const SEVERE_FPS = 18;
+const LOW_FPS = 28;
+const HIGH_FPS = 50;
 const BASE_UPGRADE_HOLD_SEC = 3.0;
 const MAX_UPGRADE_HOLD_SEC = 16.0;
-const WARMUP_AFTER_LOAD_SEC = 1.5;
+const WARMUP_AFTER_LOAD_SEC = 2.5;
 
 export default function AdaptiveResolution({
   enabled,
+  active = true,
   splatLoaded,
   tierIndex,
   onTierChange,
@@ -127,12 +133,12 @@ export default function AdaptiveResolution({
   }, [enabled]);
 
   useFrame((_, rawDelta) => {
-    // Ignore backgrounded tabs, screen-picker stalls, or single-frame GC spikes
+    // Ignore backgrounded/unfocused tabs, permission-prompt stalls, or single-frame GC spikes
     if (document.hidden || rawDelta <= 0 || rawDelta > 0.25) return;
 
     const st = stateRef.current;
 
-    if (!splatLoaded) {
+    if (!splatLoaded || !active) {
       st.warmupElapsed = 0;
       st.deltas.length = 0;
       st.windowTime = 0;
@@ -167,7 +173,8 @@ export default function AdaptiveResolution({
 
     onFpsUpdate?.(fps);
 
-    if (!enabled) return;
+    // Don't auto-downgrade when the browser window isn't focused (e.g. OS dialog / background window throttling)
+    if (!enabled || (typeof document.hasFocus === 'function' && !document.hasFocus())) return;
 
     const nowSec = performance.now() / 1000;
 

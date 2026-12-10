@@ -1,109 +1,109 @@
 import { css } from '@emotion/react'
 
-const primary = '#3262d6';
-const primaryActive = '#193d93';
-
 const styles = {
+    overlay: css`
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: opacity 0.55s ease;
+        &.exiting {
+            opacity: 0;
+        }
+    `,
     landing: css`
-        height: 100vh;
-        position: relative;
+        width: 100%;
+        max-width: 1120px;
+        padding: 0 48px;
+        margin: 0 auto;
         display: flex;
         flex-direction: row;
         font-family: helvetica, sans-serif;
         align-items: center;
-        justify-content: center;
-        gap: 150px;
-        max-width: 970px;
-        padding: 0 50px;
-        margin: 0 auto;
+        justify-content: space-between;
+        gap: 64px;
+        box-sizing: border-box;
         @media screen and (max-width: 1024px) {
-            gap: 75px;
+            gap: 40px;
+            padding: 0 32px;
         }
         @media screen and (max-width: 900px) {
-            flex-direction: column-reverse;
-            gap: 50px;
-            height: auto;
-            max-width: 600px;
-            padding: 40px 50px;
-        }
-        @media screen and (max-width: 500px) {
-            padding: 40px 20px;
+            flex-direction: column;
+            justify-content: flex-end;
+            height: 100%;
+            gap: 24px;
+            max-width: 560px;
+            padding: 24px;
         }
     `,
-    preview: css`
-        max-width: 300px;
+    avatarSpacer: css`
+        flex: 0.9;
+        min-width: 260px;
+        pointer-events: none;
+        @media screen and (max-width: 900px) {
+            flex: 1;
+            min-width: 0;
+        }
+    `,
+    card: css`
+        flex: 1.1;
+        max-width: 540px;
         width: 100%;
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-        align-items: center;
-    `,
-    main: css`
-        flex-direction: column;
-        flex: 1;
+        box-sizing: border-box;
+        background: rgba(255, 255, 255, 0.96);
+        backdrop-filter: blur(12px);
+        border-radius: 24px;
+        padding: 44px 42px;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.7);
+        pointer-events: auto;
+        transition: opacity 0.5s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+        &.exiting {
+            opacity: 0;
+            transform: translateX(28px) scale(0.98);
+            pointer-events: none;
+        }
         h1 {
-            font-size: 4rem;
+            font-size: 3.25rem;
+            line-height: 1.08;
             margin: 0;
-            max-width: 800px;
-            @media screen and (max-width: 500px) {
-                font-size: 2.5rem;
+            color: #111827;
+            @media screen and (max-width: 1024px) {
+                font-size: 2.6rem;
             }
-            @media screen and (max-width: 320px) {
-                font-size: 1.5rem;
+            @media screen and (max-width: 500px) {
+                font-size: 2.1rem;
             }
         }
         h2 {
-            font-size: 1.5rem;
-            font-weight: 200;
-            margin-bottom: 40px;
+            font-size: 1.35rem;
+            font-weight: 300;
+            line-height: 1.4;
+            margin: 14px 0 34px;
             color: #5f6368;
             @media screen and (max-width: 500px) {
-                font-size: 1.2rem;
-            }
-            @media screen and (max-width: 320px) {
-                font-size: 1rem;
+                font-size: 1.1rem;
+                margin-bottom: 24px;
             }
         }
-    `,
-    videoWrapper: css`
-        position: relative;
-        width: 100%;
-        aspect-ratio: 3 / 4;
-        background: black;
-        border-radius: 8px;
-        overflow: hidden;
-        box-shadow: 0 0 100px rgba(0, 0, 0, 0.2);
-        p {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            width: 100%;
-            text-align: center;
-            color: white;
-            font-size: 14px;
-            opacity: 0.4;
-            z-index: 1;
-            padding: 20px;
-            max-width: 200px;
-            box-sizing: border-box;
+        @media screen and (max-width: 600px) {
+            padding: 30px 24px;
+            border-radius: 20px;
         }
-    `,
-    video: css`
-        width: 100%;
-        aspect-ratio: 3 / 4;
-        position: relative;
-        z-index: 2;
     `,
     logo: css`
-        margin-bottom: 20px;
-        max-width: 120px;
+        margin-bottom: 18px;
+        max-width: 112px;
+        display: block;
     `,
     buttonGroup: css`
         display: flex;
         flex-direction: row;
         gap: 12px;
         flex-wrap: wrap;
+        align-items: center;
         & > button {
             white-space: nowrap;
         }
@@ -115,7 +115,7 @@ const styles = {
         position: relative;
         input[type="text"] {
             box-sizing: border-box;
-            font-size: 2rem;
+            font-size: 1.75rem;
             font-weight: 400;
             height: 100%;
             min-height: 55px;
@@ -126,6 +126,7 @@ const styles = {
             border-radius: 25px;
             appearance: none;
             border: 1px solid #c7c7c7;
+            background: white;
         }
         input[type="submit"] {
             position: absolute;
@@ -134,7 +135,7 @@ const styles = {
             padding-top: 15px;
             padding-bottom: 15px;
         }
-    `
+    `,
 }
 
 export default styles;

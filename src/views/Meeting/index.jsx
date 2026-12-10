@@ -1,5 +1,5 @@
 /** @jsxImportSource @emotion/react */
-import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import { useRef, useState, useEffect, useCallback, useMemo, Suspense } from 'react';
 import { Vector3 } from 'three';
 import { Canvas } from '@react-three/fiber';
 import { useGLTF } from '@react-three/drei';
@@ -10,6 +10,9 @@ import Stage, {
   SCENE_SCALE,
   TV_CONFIG,
 } from './Stage';
+
+useGLTF.preload(OFFICE_COLLIDER_URL);
+useGLTF.preload('/models/participant.glb');
 import AdaptiveResolution, {
   QUALITY_STORAGE_KEY,
   getInitialAutoTierIndex,
@@ -18,6 +21,7 @@ import AdaptiveResolution, {
   resolveQualitySettings,
 } from './AdaptiveResolution';
 import VirtualTV from './VirtualTV';
+import LandingAvatarScene from './LandingAvatarScene';
 import LocalParticipant from './LocalParticipant';
 import RemoteParticipant from './RemoteParticipant';
 import calculateDistances from '../../helpers/calculateDistances';
@@ -36,7 +40,16 @@ function getStoredNavMode() {
   return 'click';
 }
 
-const Meeting = ({ participants, setParticipants, screenShare, setScreenShare }) => {
+const Meeting = ({
+  phase = 'meeting',
+  localStream = null,
+  onTransitionComplete = null,
+  participants,
+  setParticipants,
+  screenShare,
+  setScreenShare,
+}) => {
+    const isMeetingActive = phase === 'meeting';
     const gltf = useGLTF(OFFICE_COLLIDER_URL);
     const octree = useOctree(gltf.scene, {
       position: [0, SCENE_GROUND_OFFSET, 0],
@@ -320,8 +333,9 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
       }
     }, [screenShare, startLocalScreenShare, stopLocalScreenShare]);
 
-    // Hotkey [E] to start sharing when near the TV, or stop sharing from anywhere
+    // Hotkey [E] to start sharing when near the TV, or stop sharing from anywhere (active meeting only)
     useEffect(() => {
+      if (!isMeetingActive) return;
       const onKeyDown = (event) => {
         if (event.repeat) return;
         const tag = event.target?.tagName;
@@ -335,7 +349,7 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [screenShare, handleToggleScreenShare]);
+    }, [isMeetingActive, screenShare, handleToggleScreenShare]);
 
     // Clean up local screen share on unmount
     useEffect(() => {
@@ -357,6 +371,7 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
         >
           <AdaptiveResolution
             enabled={qualityMode === 'auto'}
+            active={isMeetingActive}
             splatLoaded={splatLoaded}
             tierIndex={autoTierIndex}
             onTierChange={setAutoTierIndex}
@@ -370,54 +385,72 @@ const Meeting = ({ participants, setParticipants, screenShare, setScreenShare })
           <VirtualTV
             screenStream={screenShare?.stream ?? null}
             isLocalShare={!!screenShare?.isLocal}
-            isNearTV={isNearTV}
+            isNearTV={isMeetingActive && isNearTV}
             viewerDistance={tvDistance}
           />
-          {remoteParticipants.map((p) => {
-            const video = getParticipantVideo(p.id);
-            return (
-              <RemoteParticipant
-                video={video}
-                key={p.id}
-                position={p.position}
-                rotation={p.rotation}
+          {!isMeetingActive ? (
+            <Suspense fallback={null}>
+              <LandingAvatarScene
+                phase={phase}
+                stream={localStream}
+                onTransitionComplete={onTransitionComplete}
               />
-            );
-          })}
-          <LocalParticipant
-            navigationMode={navigationMode}
-            cursorLocked={cursorLocked}
-            controlsRef={controlsRef}
-            onMove={handleMove}
-            onCameraUpdate={handleCameraUpdate}
-            onClickModeInteract={handleClickModeInteract}
-            onLock={() => {
-              fallbackActiveRef.current = false;
-              setCursorLocked(true);
-            }}
-            onUnlock={() => {
-              if (!fallbackActiveRef.current) setCursorLocked(false);
-            }}
-            octree={octree}
-          />
+            </Suspense>
+          ) : (
+            <>
+              <Suspense fallback={null}>
+                {remoteParticipants.map((p) => {
+                  const video = getParticipantVideo(p.id);
+                  return (
+                    <RemoteParticipant
+                      video={video}
+                      key={p.id}
+                      position={p.position}
+                      rotation={p.rotation}
+                    />
+                  );
+                })}
+              </Suspense>
+              <LocalParticipant
+                navigationMode={navigationMode}
+                cursorLocked={cursorLocked}
+                controlsRef={controlsRef}
+                onMove={handleMove}
+                onCameraUpdate={handleCameraUpdate}
+                onClickModeInteract={handleClickModeInteract}
+                onLock={() => {
+                  fallbackActiveRef.current = false;
+                  setCursorLocked(true);
+                }}
+                onUnlock={() => {
+                  if (!fallbackActiveRef.current) setCursorLocked(false);
+                }}
+                octree={octree}
+              />
+            </>
+          )}
         </Canvas>
-        <div ref={videos}>
-          <Videos streams={remoteParticipants} onResumePlayback={updateAudioVolumes} />
-        </div>
-        <HUD
-          participants={remoteParticipants.length + 1}
-          navigationMode={navigationMode}
-          hasClickInteracted={hasClickInteracted}
-          cursorLocked={cursorLocked}
-          isLocalScreenSharing={!!screenShare?.isLocal}
-          qualityMode={qualityMode}
-          qualityLabel={qualitySettings.label}
-          fps={currentFps}
-          onRequestLock={handleRequestLock}
-          onToggleScreenShare={handleToggleScreenShare}
-          onSelectQualityMode={handleSelectQualityMode}
-          onSelectNavigationMode={handleSelectNavigationMode}
-        />
+        {isMeetingActive && (
+          <>
+            <div ref={videos}>
+              <Videos streams={remoteParticipants} onResumePlayback={updateAudioVolumes} />
+            </div>
+            <HUD
+              participants={remoteParticipants.length + 1}
+              navigationMode={navigationMode}
+              hasClickInteracted={hasClickInteracted}
+              cursorLocked={cursorLocked}
+              isLocalScreenSharing={!!screenShare?.isLocal}
+              qualityMode={qualityMode}
+              qualityLabel={qualitySettings.label}
+              fps={currentFps}
+              onRequestLock={handleRequestLock}
+              onToggleScreenShare={handleToggleScreenShare}
+              onSelectQualityMode={handleSelectQualityMode}
+              onSelectNavigationMode={handleSelectNavigationMode}
+            />
+          </>
+        )}
       </>
     );
 };

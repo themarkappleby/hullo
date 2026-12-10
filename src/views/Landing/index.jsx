@@ -1,108 +1,122 @@
 /** @jsxImportSource @emotion/react */
 import { useRef, useState, useEffect } from 'react';
-import styles from './styles'
+import styles from './styles';
 import Button from '../../components/Button';
-import playVideo from '../../helpers/playVideo';
 
 const urlParams = new URLSearchParams(window.location.search);
 const meetingCodeParam = urlParams.get('id');
 
-const Landing = ({onStart, onJoin, onStream}) => {
+const Landing = ({ onStart, onJoin, onStream, connecting = false, exiting = false }) => {
     const [enteringCode, setEnteringCode] = useState(!!meetingCodeParam);
     const [meetingCode, setMeetingCode] = useState(meetingCodeParam || '');
-    const videoRef = useRef();
     const codeInputRef = useRef();
-    const pointerRef = useRef();
 
     useEffect(() => {
+        let cancelled = false;
+        if (!navigator.mediaDevices?.getUserMedia) return;
         navigator.mediaDevices
             .getUserMedia({
                 audio: true,
-                video: { 
+                video: {
                     width: 480,
                     height: 640,
-                    aspectRatio: 9/16,
+                    aspectRatio: 9 / 16,
                     frameRate: 30,
                 },
             })
             .then((stream) => {
+                if (cancelled) {
+                    stream.getTracks().forEach((t) => t.stop());
+                    return;
+                }
                 onStream(stream);
-                videoRef.current.srcObject = stream;
-                playVideo(videoRef.current);
             })
             .catch((err) => {
-                console.error(err)
+                console.error(err);
             });
-    }, [])
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     const startMeeting = () => {
-        pointerRef.current.requestPointerLock();
-        setTimeout(() => {
-            onStart();
-        }, 100);
-    }
+        if (connecting || exiting) return;
+        onStart();
+    };
 
     const joinMeeting = (e) => {
         e.preventDefault();
-        pointerRef.current.requestPointerLock();
-        setTimeout(() => {
-            onJoin(meetingCode);
-        }, 100);
-    }
+        if (connecting || exiting || meetingCode.length !== 6) return;
+        onJoin(meetingCode);
+    };
 
     return (
-        <div css={styles.landing}>
-            <div css={styles.preview}>
-                <div css={styles.videoWrapper}>
-                    <video css={styles.video} ref={videoRef} muted />
-                    <p>Please allow camera and microphone access</p>
-                </div>
-            </div>
-            <main css={styles.main}>
-                <div ref={pointerRef} />
-                <a href="/">
-                    <img css={styles.logo} src="/images/logo.svg" alt="Hullo logo" />
-                </a>
-                <h1>Spacial video conferencing</h1>
-                <h2>In-office style collaboration for distributed teams</h2>
-                <div css={styles.buttonGroup}>
-                    {enteringCode ? (
-                        <>
-                            <form css={styles.inputGroup} onSubmit={joinMeeting}>
-                                <input value={meetingCode} onChange={(e) => {
-                                    if (/^\d{0,6}$/.test(e.target.value)) {
-                                        setMeetingCode(e.target.value);
-                                    }
-                                }} maxLength={6} ref={codeInputRef} type="text" placeholder="362801" />
-                                <Button type="submit" disabled={meetingCode.length !== 6}>
-                                    Join Meeting
+        <div css={styles.overlay} className={exiting ? 'exiting' : ''}>
+            <div css={styles.landing}>
+                {/* Left side left open & transparent to frame the live 3D webcam avatar in the office scene */}
+                <div css={styles.avatarSpacer} aria-hidden="true" />
+
+                <main css={styles.card} className={exiting ? 'exiting' : ''}>
+                    <a href="/">
+                        <img css={styles.logo} src="/images/logo.svg" alt="Hullo logo" />
+                    </a>
+                    <h1>Spacial video conferencing</h1>
+                    <h2>In-office style collaboration for distributed teams</h2>
+                    <div css={styles.buttonGroup}>
+                        {enteringCode ? (
+                            <>
+                                <form css={styles.inputGroup} onSubmit={joinMeeting}>
+                                    <input
+                                        value={meetingCode}
+                                        onChange={(e) => {
+                                            if (/^\d{0,6}$/.test(e.target.value)) {
+                                                setMeetingCode(e.target.value);
+                                            }
+                                        }}
+                                        maxLength={6}
+                                        ref={codeInputRef}
+                                        type="text"
+                                        placeholder="362801"
+                                        disabled={connecting || exiting}
+                                    />
+                                    <Button type="submit" disabled={meetingCode.length !== 6 || connecting || exiting}>
+                                        {connecting ? 'Joining...' : 'Join Meeting'}
+                                    </Button>
+                                </form>
+                                <Button
+                                    plain
+                                    disabled={connecting || exiting}
+                                    onClick={() => {
+                                        setEnteringCode(false);
+                                    }}
+                                >
+                                    Cancel
                                 </Button>
-                            </form>
-                            <Button plain onClick={() => {
-                                setEnteringCode(false)
-                            }}>
-                                Cancel
-                            </Button>
-                        </>
-                    ) : (
-                        <>
-                            <Button onClick={startMeeting}>
-                                Start meeting
-                            </Button>
-                            <Button plain onClick={() => {
-                                setEnteringCode(true)
-                                setTimeout(() => {
-                                    codeInputRef.current.focus();
-                                }, 0)
-                            }}>
-                                Enter meeting code
-                            </Button>
-                        </>
-                    )}
-                </div>
-            </main>
+                            </>
+                        ) : (
+                            <>
+                                <Button onClick={startMeeting} disabled={connecting || exiting}>
+                                    {connecting ? 'Starting...' : 'Start meeting'}
+                                </Button>
+                                <Button
+                                    plain
+                                    disabled={connecting || exiting}
+                                    onClick={() => {
+                                        setEnteringCode(true);
+                                        setTimeout(() => {
+                                            codeInputRef.current?.focus();
+                                        }, 0);
+                                    }}
+                                >
+                                    Enter meeting code
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                </main>
+            </div>
         </div>
     );
-}
+};
 
 export default Landing;
