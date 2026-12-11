@@ -136,6 +136,59 @@ const styles = {
             padding-bottom: 15px;
         }
     `,
+    loadingPill: css`
+        position: fixed;
+        left: 24px;
+        bottom: 24px;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 16px 11px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(24, 24, 27, 0.82);
+        color: rgba(244, 244, 245, 0.9);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 13px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+        overflow: hidden;
+        opacity: 0;
+        transform: translateY(8px);
+        transition: opacity 0.35s ease, transform 0.35s ease;
+        &.show {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    `,
+    loadingDot: css`
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
+        animation: hulloPulse 1.2s ease-in-out infinite;
+        @keyframes hulloPulse {
+            0%, 100% { opacity: 0.45; transform: scale(0.85); }
+            50% { opacity: 1; transform: scale(1.1); }
+        }
+    `,
+    loadingTrack: css`
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 2px;
+        background: rgba(255, 255, 255, 0.1);
+    `,
+    loadingFill: css`
+        height: 100%;
+        background: #38bdf8;
+        transition: width 0.18s ease-out;
+    `,
 }
 
 export default styles;

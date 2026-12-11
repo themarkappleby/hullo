@@ -365,6 +365,7 @@ class SharpSplatLoader extends THREE.Loader {
     this.gl = null;
     this.chunkSize = 65536;
     this.excludeBox = null;
+    this.expectedVertices = 0;
   }
 
   load(url, onLoad, onProgress, onError) {
@@ -385,16 +386,23 @@ class SharpSplatLoader extends THREE.Loader {
       connect: (target) => connectSplat(shared, target),
       loading: false,
       loaded: false,
+      progress: 0,
       loadedListeners: new Set(),
+      progressListeners: new Set(),
+      targets: new Set(),
       loadedVertexCount: 0,
       chunkSize: this.chunkSize,
       excludeBox: this.excludeBox,
+      expectedVertices: this.expectedVertices,
+      estimatedVertices: 0,
       format: 'splat',
       rawBuffer: null,
+      streamReader: null,
       sogData: null,
       numVertices: 0,
       rowLength: 32,
       maxVertexes: 0,
+      maxTextureSize: 4096,
       bufferTextureWidth: 0,
       bufferTextureHeight: 0,
       centerAndScaleData: null,
@@ -413,12 +421,110 @@ class SharpSplatLoader extends THREE.Loader {
   }
 }
 
+function allocateSplatTextures(shared, vertexCapacity) {
+  const capacity = Math.max(1, Math.min(shared.maxVertexes, vertexCapacity));
+  const preferredWidth = Math.min(shared.maxTextureSize, 4096);
+  const width =
+    capacity <= preferredWidth * shared.maxTextureSize ? preferredWidth : shared.maxTextureSize;
+  const height = Math.floor((capacity - 1) / width) + 1;
+
+  const centerAndScaleData = new Float32Array(width * height * 4);
+  const covAndColorData = new Uint32Array(width * height * 4);
+
+  if (shared.centerAndScaleData && shared.loadedVertexCount > 0) {
+    centerAndScaleData.set(shared.centerAndScaleData.subarray(0, shared.loadedVertexCount * 4));
+    covAndColorData.set(shared.covAndColorData.subarray(0, shared.loadedVertexCount * 4));
+  }
+
+  shared.centerAndScaleTexture?.dispose();
+  shared.covAndColorTexture?.dispose();
+
+  shared.bufferTextureWidth = width;
+  shared.bufferTextureHeight = height;
+  shared.centerAndScaleData = centerAndScaleData;
+  shared.covAndColorData = covAndColorData;
+
+  shared.centerAndScaleTexture = new THREE.DataTexture(
+    shared.centerAndScaleData,
+    width,
+    height,
+    THREE.RGBAFormat,
+    THREE.FloatType
+  );
+  shared.centerAndScaleTexture.needsUpdate = true;
+
+  shared.covAndColorTexture = new THREE.DataTexture(
+    shared.covAndColorData,
+    width,
+    height,
+    THREE.RGBAIntegerFormat,
+    THREE.UnsignedIntType
+  );
+  shared.covAndColorTexture.internalFormat = 'RGBA32UI';
+  shared.covAndColorTexture.needsUpdate = true;
+
+  // Sync any already-connected meshes if textures grew dynamically
+  shared.targets.forEach((target) => {
+    if (target.material) {
+      target.material.centerAndScaleTexture = shared.centerAndScaleTexture;
+      target.material.covAndColorTexture = shared.covAndColorTexture;
+      target.material.needsUpdate = true;
+    }
+    if (target.geometry) {
+      const existing = target.geometry.attributes.splatIndex;
+      const nextSize = width * height;
+      if (!existing || existing.count < nextSize) {
+        const nextArr = new Uint32Array(nextSize);
+        if (existing) nextArr.set(existing.array.subarray(0, Math.min(existing.array.length, nextSize)));
+        const nextAttr = new THREE.InstancedBufferAttribute(nextArr, 1, false);
+        nextAttr.setUsage(THREE.DynamicDrawUsage);
+        target.geometry.setAttribute('splatIndex', nextAttr);
+      }
+    }
+  });
+}
+
+function ensureTextureCapacity(shared, neededVertices) {
+  const currentCapacity = shared.bufferTextureWidth * shared.bufferTextureHeight;
+  if (neededVertices <= currentCapacity) return;
+  const grown = Math.min(shared.maxVertexes, Math.max(neededVertices, Math.ceil(currentCapacity * 1.5)));
+  allocateSplatTextures(shared, grown);
+}
+
+function emitProgress(shared, progress) {
+  const clamped = Math.max(0, Math.min(1, progress));
+  shared.progress = clamped;
+  shared.progressListeners.forEach((cb) => cb(clamped));
+}
+
 async function initSharedSplat(shared) {
   shared.manager.itemStart(shared.url);
   const response = await fetch(shared.url);
   if (!response.ok) throw new Error(`Failed to fetch splat file (${response.status})`);
 
-  // Read the full decompressed ArrayBuffer so gzip/br Content-Length never truncates vertices
+  const context = shared.gl.getContext();
+  const maxTextureSize = context.getParameter(context.MAX_TEXTURE_SIZE);
+  shared.maxTextureSize = maxTextureSize;
+  shared.maxVertexes = maxTextureSize * maxTextureSize;
+
+  const isSogUrl = shared.url.toLowerCase().endsWith('.sog');
+
+  // Stream .splat progressively via ReadableStream so coarse splats render on the very first packets
+  if (!isSogUrl && response.body && typeof response.body.getReader === 'function') {
+    shared.format = 'splat';
+    shared.streamReader = response.body.getReader();
+    const contentLength = Number(response.headers.get('content-length')) || 0;
+    const headerEstimate = contentLength > 0 ? Math.ceil(contentLength / shared.rowLength) : 0;
+    shared.estimatedVertices = shared.expectedVertices || headerEstimate || 427138;
+    // Size initial texture safely for gzipped CDNs (decompressed size can exceed Content-Length)
+    const initialCapacity = shared.expectedVertices
+      ? shared.expectedVertices
+      : Math.max(headerEstimate * 2, 524288);
+    allocateSplatTextures(shared, initialCapacity);
+    return shared;
+  }
+
+  // Fallback / SOG v2 archive path: read full ArrayBuffer
   const rawBuffer = await response.arrayBuffer();
   const headerBytes = new Uint8Array(rawBuffer, 0, Math.min(4, rawBuffer.byteLength));
   const isZip =
@@ -428,13 +534,14 @@ async function initSharedSplat(shared) {
     headerBytes[2] === 0x03 &&
     headerBytes[3] === 0x04;
 
-  if (isZip || shared.url.toLowerCase().endsWith('.sog')) {
+  if (isZip || isSogUrl) {
     shared.format = 'sog';
     const files = await parseZipArchive(rawBuffer);
     const metaBytes = files.get('meta.json');
     if (!metaBytes) throw new Error('Invalid SOG archive: missing meta.json');
     const meta = JSON.parse(new TextDecoder('utf-8').decode(metaBytes));
     shared.numVertices = meta.count;
+    shared.estimatedVertices = meta.count;
 
     const [meansL, meansU, quats, scales, sh0] = await Promise.all([
       decodeWebpUnpremultiplied(shared.gl, files.get(meta.means.files[0])),
@@ -456,78 +563,121 @@ async function initSharedSplat(shared) {
     shared.format = 'splat';
     shared.rawBuffer = rawBuffer;
     shared.numVertices = Math.floor(rawBuffer.byteLength / shared.rowLength);
+    shared.estimatedVertices = shared.numVertices;
   }
 
-  const context = shared.gl.getContext();
-  const maxTextureSize = context.getParameter(context.MAX_TEXTURE_SIZE);
-  shared.maxVertexes = maxTextureSize * maxTextureSize;
   if (shared.numVertices > shared.maxVertexes) shared.numVertices = shared.maxVertexes;
-
-  const preferredWidth = Math.min(maxTextureSize, 4096);
-  shared.bufferTextureWidth =
-    shared.numVertices <= preferredWidth * maxTextureSize ? preferredWidth : maxTextureSize;
-  shared.bufferTextureHeight = Math.floor((shared.numVertices - 1) / shared.bufferTextureWidth) + 1;
-  shared.centerAndScaleData = new Float32Array(shared.bufferTextureWidth * shared.bufferTextureHeight * 4);
-  shared.covAndColorData = new Uint32Array(shared.bufferTextureWidth * shared.bufferTextureHeight * 4);
-
-  shared.centerAndScaleTexture = new THREE.DataTexture(
-    shared.centerAndScaleData,
-    shared.bufferTextureWidth,
-    shared.bufferTextureHeight,
-    THREE.RGBAFormat,
-    THREE.FloatType
-  );
-  shared.centerAndScaleTexture.needsUpdate = true;
-
-  shared.covAndColorTexture = new THREE.DataTexture(
-    shared.covAndColorData,
-    shared.bufferTextureWidth,
-    shared.bufferTextureHeight,
-    THREE.RGBAIntegerFormat,
-    THREE.UnsignedIntType
-  );
-  shared.covAndColorTexture.internalFormat = 'RGBA32UI';
-  shared.covAndColorTexture.needsUpdate = true;
-
+  allocateSplatTextures(shared, shared.numVertices);
   return shared;
+}
+
+async function streamSplatChunks(shared) {
+  const reader = shared.streamReader;
+  shared.streamReader = null;
+  const rowLength = shared.rowLength;
+  // Flush the first coarse batch early (16k splats = 512 KB) for instant progressive appearance
+  const FIRST_BATCH_VERTS = 16384;
+  const NEXT_BATCH_VERTS = 32768;
+
+  let staged = new Uint8Array(NEXT_BATCH_VERTS * rowLength * 2);
+  let stagedLen = 0;
+  let flushedFirst = false;
+
+  const flushCompleteSplats = (force = false) => {
+    const targetVerts = flushedFirst ? NEXT_BATCH_VERTS : FIRST_BATCH_VERTS;
+    const availableVerts = Math.floor(stagedLen / rowLength);
+    if (availableVerts <= 0) return;
+    if (!force && availableVerts < targetVerts) return;
+
+    const count = Math.min(availableVerts, shared.maxVertexes - shared.loadedVertexCount);
+    if (count > 0) {
+      ensureTextureCapacity(shared, shared.loadedVertexCount + count);
+      const centers = pushSplatBuffer(shared, staged.buffer, staged.byteOffset, count);
+      shared.worker.postMessage(
+        {
+          method: 'push',
+          src: shared.url,
+          length: Math.max(shared.estimatedVertices, shared.loadedVertexCount) * 4,
+          centers: centers.buffer,
+        },
+        [centers.buffer]
+      );
+      flushedFirst = true;
+      if (shared.estimatedVertices > 0) {
+        emitProgress(shared, Math.min(0.99, shared.loadedVertexCount / shared.estimatedVertices));
+      }
+    }
+
+    const consumedBytes = availableVerts * rowLength;
+    const leftover = stagedLen - consumedBytes;
+    if (leftover > 0) {
+      staged.copyWithin(0, consumedBytes, stagedLen);
+    }
+    stagedLen = leftover;
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || value.byteLength === 0) continue;
+
+    if (stagedLen + value.byteLength > staged.length) {
+      const grown = new Uint8Array(Math.max(staged.length * 2, stagedLen + value.byteLength));
+      grown.set(staged.subarray(0, stagedLen), 0);
+      staged = grown;
+    }
+    staged.set(value, stagedLen);
+    stagedLen += value.byteLength;
+
+    flushCompleteSplats(false);
+  }
+
+  flushCompleteSplats(true);
+  shared.numVertices = shared.loadedVertexCount;
 }
 
 async function uploadAllSplats(shared) {
   shared.loading = true;
-  const totalVertices = shared.numVertices;
-  const chunkSize = shared.chunkSize;
 
-  let processed = 0;
-  while (processed < totalVertices) {
-    const count = Math.min(chunkSize, totalVertices - processed);
-    let centers;
-    if (shared.format === 'sog') {
-      centers = pushSogChunk(shared, processed, count);
-    } else {
-      const byteStart = processed * shared.rowLength;
-      centers = pushSplatBuffer(shared, shared.rawBuffer, byteStart, count);
-    }
+  if (shared.streamReader) {
+    await streamSplatChunks(shared);
+  } else {
+    const totalVertices = shared.numVertices;
+    const chunkSize = shared.chunkSize;
+    let processed = 0;
 
-    shared.worker.postMessage(
-      {
-        method: 'push',
-        src: shared.url,
-        length: totalVertices * 4,
-        centers: centers.buffer,
-      },
-      [centers.buffer]
-    );
+    while (processed < totalVertices) {
+      const count = Math.min(chunkSize, totalVertices - processed);
+      let centers;
+      if (shared.format === 'sog') {
+        centers = pushSogChunk(shared, processed, count);
+      } else {
+        const byteStart = processed * shared.rowLength;
+        centers = pushSplatBuffer(shared, shared.rawBuffer, byteStart, count);
+      }
 
-    processed += count;
-    // Yield briefly between chunks so initial frames stay responsive while streaming splats
-    if (processed < totalVertices) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      shared.worker.postMessage(
+        {
+          method: 'push',
+          src: shared.url,
+          length: totalVertices * 4,
+          centers: centers.buffer,
+        },
+        [centers.buffer]
+      );
+
+      processed += count;
+      emitProgress(shared, Math.min(0.99, processed / Math.max(1, totalVertices)));
+      if (processed < totalVertices) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
   }
 
   shared.rawBuffer = null;
   shared.sogData = null;
   shared.loaded = true;
+  emitProgress(shared, 1);
   shared.loadedListeners.forEach((cb) => cb());
   shared.loadedListeners.clear();
   shared.manager.itemEnd(shared.url);
@@ -594,6 +744,7 @@ function updateSplat(camera, shared, target, hashed, cullThreshold) {
 
 function connectSplat(shared, target) {
   if (!shared.loading) uploadAllSplats(shared);
+  shared.targets.add(target);
   target.ready = false;
   target.lastMvp = null;
   target.sortedVertexCount = 0;
@@ -656,6 +807,7 @@ function connectSplat(shared, target) {
 
   return () => {
     cancelled = true;
+    shared.targets.delete(target);
     shared.worker.removeEventListener('message', listener);
     geometry.dispose();
   };
@@ -950,6 +1102,8 @@ export default function OfficeSplat({
   blurFloor = 0.10,
   cullThreshold = 0.00001,
   excludeBox = null,
+  expectedVertices = 0,
+  onLoadProgress = null,
   onLoaded = null,
   ...props
 }) {
@@ -961,10 +1115,17 @@ export default function OfficeSplat({
     loader.gl = gl;
     loader.chunkSize = chunkSize;
     loader.excludeBox = excludeBox;
+    loader.expectedVertices = expectedVertices;
   });
 
   useLayoutEffect(() => {
     const cleanup = shared.connect(ref.current);
+    if (onLoadProgress) {
+      onLoadProgress(shared.loaded ? 1 : shared.progress);
+      if (!shared.loaded) {
+        shared.progressListeners.add(onLoadProgress);
+      }
+    }
     if (onLoaded) {
       if (shared.loaded) {
         onLoaded();
@@ -973,10 +1134,11 @@ export default function OfficeSplat({
       }
     }
     return () => {
+      if (onLoadProgress) shared.progressListeners.delete(onLoadProgress);
       if (onLoaded) shared.loadedListeners.delete(onLoaded);
       cleanup?.();
     };
-  }, [shared, src, onLoaded]);
+  }, [shared, src, onLoadProgress, onLoaded]);
 
   useFrame(() => shared.update(ref.current, camera, alphaHash, cullThreshold));
 

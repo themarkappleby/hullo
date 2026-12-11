@@ -45,6 +45,17 @@ const App = () => {
   const [participants, setParticipants] = useState([]);
   const [screenShare, setScreenShare] = useState(null);
   const [connecting, setConnecting] = useState(false);
+  const [sceneProgress, setSceneProgress] = useState(0);
+  const [sceneLoaded, setSceneLoaded] = useState(false);
+
+  const handleSceneProgress = useCallback((progress) => {
+    setSceneProgress(progress);
+  }, []);
+
+  const handleSceneLoaded = useCallback(() => {
+    setSceneProgress(1);
+    setSceneLoaded(true);
+  }, []);
 
   const addParticipant = (s) => {
     setParticipants((prevParticipants) => {
@@ -166,6 +177,8 @@ const App = () => {
           phase={phase}
           localStream={stream}
           onTransitionComplete={handleTransitionComplete}
+          onSceneProgress={handleSceneProgress}
+          onSceneLoaded={handleSceneLoaded}
           participants={participants}
           setParticipants={setParticipants}
           screenShare={screenShare}
@@ -179,6 +192,8 @@ const App = () => {
           onStream={(mediaStream) => setStream(mediaStream)}
           connecting={connecting}
           exiting={phase === 'transitioning'}
+          sceneProgress={sceneProgress}
+          sceneLoaded={sceneLoaded}
         />
       )}
     </>

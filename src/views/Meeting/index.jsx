@@ -11,8 +11,20 @@ import Stage, {
   TV_CONFIG,
 } from './Stage';
 
-useGLTF.preload(OFFICE_COLLIDER_URL);
+// Only preload participant.glb immediately so it never competes with office.splat on initial load;
+// office-collider.glb is preloaded right after office.splat finishes streaming.
 useGLTF.preload('/models/participant.glb');
+
+function ActiveLocalParticipant(props) {
+  const gltf = useGLTF(OFFICE_COLLIDER_URL);
+  const octree = useOctree(gltf.scene, {
+    position: [0, SCENE_GROUND_OFFSET, 0],
+    rotation: [Math.PI, 0, 0],
+    scale: SCENE_SCALE,
+    safetyFloor: { y: 0, width: 14, depth: 14, centerX: 0, centerZ: -3 },
+  });
+  return <LocalParticipant {...props} octree={octree} />;
+}
 import AdaptiveResolution, {
   QUALITY_STORAGE_KEY,
   getInitialAutoTierIndex,
@@ -44,19 +56,14 @@ const Meeting = ({
   phase = 'meeting',
   localStream = null,
   onTransitionComplete = null,
+  onSceneProgress = null,
+  onSceneLoaded = null,
   participants,
   setParticipants,
   screenShare,
   setScreenShare,
 }) => {
     const isMeetingActive = phase === 'meeting';
-    const gltf = useGLTF(OFFICE_COLLIDER_URL);
-    const octree = useOctree(gltf.scene, {
-      position: [0, SCENE_GROUND_OFFSET, 0],
-      rotation: [Math.PI, 0, 0],
-      scale: SCENE_SCALE,
-      safetyFloor: { y: 0, width: 14, depth: 14, centerX: 0, centerZ: -3 },
-    });
 
     const videos = useRef(null);
     const controlsRef = useRef(null);
@@ -83,7 +90,10 @@ const Meeting = ({
 
     const handleSplatLoaded = useCallback(() => {
       setSplatLoaded(true);
-    }, []);
+      onSceneLoaded?.();
+      // Quietly warm the collider mesh in the background once the splat finishes streaming
+      useGLTF.preload(OFFICE_COLLIDER_URL);
+    }, [onSceneLoaded]);
 
     const handleSelectQualityMode = useCallback((mode) => {
       setQualityMode(mode);
@@ -388,6 +398,7 @@ const Meeting = ({
           <Stage
             cullThreshold={qualitySettings.cullThreshold}
             blurFloor={qualitySettings.blurFloor}
+            onSplatProgress={onSceneProgress}
             onSplatLoaded={handleSplatLoaded}
           />
           <VirtualTV
@@ -419,22 +430,23 @@ const Meeting = ({
                   );
                 })}
               </Suspense>
-              <LocalParticipant
-                navigationMode={navigationMode}
-                cursorLocked={cursorLocked}
-                controlsRef={controlsRef}
-                onMove={handleMove}
-                onCameraUpdate={handleCameraUpdate}
-                onClickModeInteract={handleClickModeInteract}
-                onLock={() => {
-                  fallbackActiveRef.current = false;
-                  setCursorLocked(true);
-                }}
-                onUnlock={() => {
-                  if (!fallbackActiveRef.current) setCursorLocked(false);
-                }}
-                octree={octree}
-              />
+              <Suspense fallback={null}>
+                <ActiveLocalParticipant
+                  navigationMode={navigationMode}
+                  cursorLocked={cursorLocked}
+                  controlsRef={controlsRef}
+                  onMove={handleMove}
+                  onCameraUpdate={handleCameraUpdate}
+                  onClickModeInteract={handleClickModeInteract}
+                  onLock={() => {
+                    fallbackActiveRef.current = false;
+                    setCursorLocked(true);
+                  }}
+                  onUnlock={() => {
+                    if (!fallbackActiveRef.current) setCursorLocked(false);
+                  }}
+                />
+              </Suspense>
             </>
           )}
         </Canvas>

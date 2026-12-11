@@ -6,7 +6,15 @@ import Button from '../../components/Button';
 const urlParams = new URLSearchParams(window.location.search);
 const meetingCodeParam = urlParams.get('id');
 
-const Landing = ({ onStart, onJoin, onStream, connecting = false, exiting = false }) => {
+const Landing = ({
+    onStart,
+    onJoin,
+    onStream,
+    connecting = false,
+    exiting = false,
+    sceneProgress = 0,
+    sceneLoaded = false,
+}) => {
     const [enteringCode, setEnteringCode] = useState(!!meetingCodeParam);
     const [meetingCode, setMeetingCode] = useState(meetingCodeParam || '');
     const codeInputRef = useRef();
@@ -114,6 +122,25 @@ const Landing = ({ onStart, onJoin, onStream, connecting = false, exiting = fals
                         )}
                     </div>
                 </main>
+            </div>
+
+            <div
+                css={styles.loadingPill}
+                className={!sceneLoaded && !exiting ? 'show' : ''}
+                aria-live="polite"
+            >
+                <span css={styles.loadingDot} />
+                <span>
+                    {sceneProgress > 0
+                        ? `Loading office… ${Math.round(sceneProgress * 100)}%`
+                        : 'Loading office…'}
+                </span>
+                <div css={styles.loadingTrack}>
+                    <div
+                        css={styles.loadingFill}
+                        style={{ width: `${Math.max(8, Math.round(sceneProgress * 100))}%` }}
+                    />
+                </div>
             </div>
         </div>
     );

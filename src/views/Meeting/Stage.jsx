@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import OfficeSplat from './OfficeSplat';
 
 export const OFFICE_SPLAT_URL = '/models/office.splat';
+export const OFFICE_SPLAT_VERTICES = 427138;
 export const OFFICE_COLLIDER_URL = '/models/office-collider.glb';
 export const SCENE_SCALE = 1.1314163;
 export const SCENE_GROUND_OFFSET = 1.375;
@@ -23,6 +24,7 @@ export const TV_CONFIG = {
 export default function Stage({
   cullThreshold = 0.00001,
   blurFloor = 0.10,
+  onSplatProgress = null,
   onSplatLoaded = null,
 }) {
   return (
@@ -36,11 +38,13 @@ export default function Stage({
       <Suspense fallback={null}>
         <OfficeSplat
           src={OFFICE_SPLAT_URL}
+          expectedVertices={OFFICE_SPLAT_VERTICES}
           position={[0, SCENE_GROUND_OFFSET, 0]}
           scale={SCENE_SCALE}
           chunkSize={65536}
           blurFloor={blurFloor}
           cullThreshold={cullThreshold}
+          onLoadProgress={onSplatProgress}
           onLoaded={onSplatLoaded}
         />
       </Suspense>
