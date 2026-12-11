@@ -17,6 +17,7 @@ const MOVE_EMIT_INTERVAL_MS = 33; // ~30 Hz max for network & React updates
 const POSITION_EPSILON = 0.002;
 const ROTATION_EPSILON = 0.002;
 const DRAG_LOOK_SENSITIVITY = 0.0032;
+const WASD_LOOK_SENSITIVITY = 0.002;
 const DRAG_THRESHOLD_PX = 5;
 const MAX_PITCH = Math.PI / 2 - 0.08;
 const MAX_GLIDE_SPEED = 3.5;
@@ -32,6 +33,7 @@ export default function LocalParticipant({
   onCameraUpdate,
   onLock,
   onUnlock,
+  onRequestLock,
   onClickModeInteract,
 }) {
   const { camera, gl } = useThree()
@@ -49,6 +51,7 @@ export default function LocalParticipant({
   const isDraggingRef = useRef(false)
   const dragMovedRef = useRef(0)
   const lastPointerRef = useRef({ x: 0, y: 0 })
+  const lastFreeLookRef = useRef(null)
   const pointerPosRef = useRef({ x: 0, y: 0, inside: false })
   const hoverDirtyRef = useRef(false)
   const lastCursorRef = useRef('')
@@ -68,19 +71,24 @@ export default function LocalParticipant({
   const keyboardRef = useKeyboard()
 
   // Expose PointerLockControls instance to parent (Meeting/HUD) when in WASD mode
+  // and sync its internal isLocked flag if requestPointerLock() resolved before mount.
   useEffect(() => {
     if (controlsRef) {
       controlsRef.current = navigationMode === 'wasd' ? controlsEl.current : null
     }
+    if (navigationMode === 'wasd' && controlsEl.current) {
+      controlsEl.current.isLocked = document.pointerLockElement === gl.domElement
+    }
     return () => {
       if (controlsRef) controlsRef.current = null
     }
-  }, [controlsRef, navigationMode])
+  }, [controlsRef, navigationMode, gl])
 
   // Clean up mode-specific state when switching between Point & Click and WASD
   useEffect(() => {
     isDraggingRef.current = false
     dragMovedRef.current = 0
+    lastFreeLookRef.current = null
     moveTargetRef.current = null
     destinationRef.current.active = false
     hoverRef.current.active = false
@@ -117,17 +125,21 @@ export default function LocalParticipant({
     if (!hit) return null
 
     hit.triangle.getNormal(hitNormal)
-    // Require upward-facing floor surface at ground elevation and reasonable range
-    if (hitNormal.y < 0.72) return null
-    if (hit.position.y < -0.15 || hit.position.y > 0.25) return null
+    // Accept reconstructed floor triangles (which can have slightly tilted normals on carpet bumps)
+    const isNearGroundPlane = hit.position.y >= -0.18 && hit.position.y <= 0.24
+    const floorT = raycaster.ray.direction.y < -0.02 ? -raycaster.ray.origin.y / raycaster.ray.direction.y : Infinity
+    const matchesFloorDepth = Math.abs(hit.distance - floorT) < 0.45
+    if (!isNearGroundPlane) return null
+    if (hitNormal.y < 0.35 && !matchesFloorDepth) return null
     if (hit.distance < 0.35 || hit.distance > 14) return null
 
     // Validate standing capsule clearance (and gently nudge away from nearby walls/furniture)
-    const baseY = Math.max(0, hit.position.y) + RADIUS + 0.03
+    const floorY = Math.max(0, Math.min(0.06, hit.position.y))
+    const baseY = floorY + RADIUS + 0.03
     testCapsule.start.set(hit.position.x, baseY, hit.position.z)
     testCapsule.end.set(hit.position.x, baseY + HEIGHT, hit.position.z)
 
-    for (let iter = 0; iter < 2; iter++) {
+    for (let iter = 0; iter < 3; iter++) {
       const col = octree.capsuleIntersect(testCapsule)
       if (!col) break
       if (col.normal.y < 0.5) {
@@ -143,11 +155,11 @@ export default function LocalParticipant({
       testCapsule.start.x - hit.position.x,
       testCapsule.start.z - hit.position.z
     )
-    if (pushedDist > 0.45) return null
+    if (pushedDist > 0.60) return null
 
     return {
       x: testCapsule.start.x,
-      y: hit.position.y,
+      y: floorY,
       z: testCapsule.start.z,
     }
   }, [octree, gl, camera, ndcVec, raycaster, hitNormal, testCapsule])
@@ -168,19 +180,60 @@ export default function LocalParticipant({
     const onPointerDown = (e) => {
       if (document.pointerLockElement) return
       if (e.button !== 0) return
+      if (navigationMode === 'wasd') {
+        // Clicking the canvas in WASD mode engages/upgrades to Pointer Lock & active cursor-look
+        onRequestLock?.()
+        return
+      }
+      pointerPosRef.current.inside = true
+      pointerPosRef.current.x = e.clientX
+      pointerPosRef.current.y = e.clientY
       isDraggingRef.current = true
       dragMovedRef.current = 0
       lastPointerRef.current = { x: e.clientX, y: e.clientY }
     }
 
     const onPointerMove = (e) => {
-      if (document.pointerLockElement) return
+      if (document.pointerLockElement) {
+        lastFreeLookRef.current = null
+        return
+      }
       pointerPosRef.current.x = e.clientX
       pointerPosRef.current.y = e.clientY
 
+      // Active unlocked WASD fallback (e.g., when Pointer Lock is declined by browser/OS):
+      // simply moving the cursor over the canvas rotates the camera like normal WASD mode.
+      if (navigationMode === 'wasd') {
+        if (!cursorLocked || e.target !== domElement) {
+          lastFreeLookRef.current = null
+          return
+        }
+        const prev = lastFreeLookRef.current
+        lastFreeLookRef.current = { x: e.clientX, y: e.clientY }
+        if (!prev) return
+        const dx = e.clientX - prev.x
+        const dy = e.clientY - prev.y
+        if (dx === 0 && dy === 0) return
+        dragEuler.setFromQuaternion(camera.quaternion)
+        dragEuler.y -= dx * WASD_LOOK_SENSITIVITY
+        dragEuler.x -= dy * WASD_LOOK_SENSITIVITY
+        dragEuler.x = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, dragEuler.x))
+        camera.quaternion.setFromEuler(dragEuler)
+        return
+      }
+
       if (!isDraggingRef.current) {
-        if (navigationMode === 'click' && pointerPosRef.current.inside) {
-          hoverDirtyRef.current = true
+        if (navigationMode === 'click') {
+          // Track inside state directly from pointermove so cursors already over the canvas
+          // when entering the meeting don't miss pointerenter and lose the floor ring
+          const overCanvas = e.target === domElement
+          pointerPosRef.current.inside = overCanvas
+          if (overCanvas) {
+            hoverDirtyRef.current = true
+          } else {
+            hoverRef.current.active = false
+            hoverDirtyRef.current = false
+          }
         }
         return
       }
@@ -200,13 +253,6 @@ export default function LocalParticipant({
         dragEuler.setFromQuaternion(camera.quaternion)
         dragEuler.y += dx * DRAG_LOOK_SENSITIVITY
         dragEuler.x += dy * DRAG_LOOK_SENSITIVITY
-        dragEuler.x = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, dragEuler.x))
-        camera.quaternion.setFromEuler(dragEuler)
-      } else {
-        // WASD fallback drag-look
-        dragEuler.setFromQuaternion(camera.quaternion)
-        dragEuler.y -= dx * DRAG_LOOK_SENSITIVITY
-        dragEuler.x -= dy * DRAG_LOOK_SENSITIVITY
         dragEuler.x = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, dragEuler.x))
         camera.quaternion.setFromEuler(dragEuler)
       }
@@ -239,6 +285,12 @@ export default function LocalParticipant({
             onClickModeInteract?.()
           }
         }
+        const overCanvas = e?.target === domElement
+        if (overCanvas) {
+          pointerPosRef.current.inside = true
+          pointerPosRef.current.x = e.clientX
+          pointerPosRef.current.y = e.clientY
+        }
         if (pointerPosRef.current.inside) {
           hoverDirtyRef.current = true
         } else {
@@ -260,6 +312,7 @@ export default function LocalParticipant({
     const onPointerLeave = () => {
       pointerPosRef.current.inside = false
       hoverDirtyRef.current = false
+      lastFreeLookRef.current = null
       if (!isDraggingRef.current) {
         hoverRef.current.active = false
       }
@@ -279,7 +332,7 @@ export default function LocalParticipant({
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('blur', onPointerUp)
     }
-  }, [camera, gl, dragEuler, navigationMode, pickFloorTarget, onClickModeInteract])
+  }, [camera, gl, dragEuler, navigationMode, cursorLocked, pickFloorTarget, onRequestLock, onClickModeInteract])
 
   function getForwardVector(cam, dir) {
     cam.getWorldDirection(dir)
@@ -487,6 +540,7 @@ export default function LocalParticipant({
       {navigationMode === 'wasd' && (
         <PointerLockControls
           ref={controlsEl}
+          domElement={gl.domElement}
           onLock={onLock}
           onUnlock={onUnlock}
           selector="[data-pointer-lock-manual]"

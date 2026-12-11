@@ -11,9 +11,9 @@ const SHADOW_HEIGHT = 1.64;
 // Landing camera sits on the open office carpet in front of the avatar (-Z),
 // looking slightly to the right (-X in world space when facing +Z) so the 3D avatar
 // is framed cleanly on the left side of the viewport while the white UI card sits on the right.
-const LANDING_CAM_OFFSET = new THREE.Vector3(0.14, -0.02, -1.82);
+const LANDING_CAM_OFFSET = new THREE.Vector3(0.14, -0.02, -1.86);
 const LANDING_CAM_POS = AVATAR_POS.clone().add(LANDING_CAM_OFFSET);
-const LANDING_LOOK_TARGET = new THREE.Vector3(-1.42, 1.62, -0.50);
+const LANDING_LOOK_TARGET = new THREE.Vector3(-1.56, 1.62, -0.50);
 const MEETING_LOOK_TARGET = new THREE.Vector3(-0.75, 1.65, -5.0);
 
 const START_RADIUS = Math.hypot(LANDING_CAM_OFFSET.x, LANDING_CAM_OFFSET.z);

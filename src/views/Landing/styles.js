@@ -16,7 +16,7 @@ const styles = {
     `,
     landing: css`
         width: 100%;
-        max-width: 1120px;
+        max-width: 1180px;
         padding: 0 48px;
         margin: 0 auto;
         display: flex;
@@ -24,10 +24,10 @@ const styles = {
         font-family: helvetica, sans-serif;
         align-items: center;
         justify-content: space-between;
-        gap: 64px;
+        gap: 96px;
         box-sizing: border-box;
         @media screen and (max-width: 1024px) {
-            gap: 40px;
+            gap: 56px;
             padding: 0 32px;
         }
         @media screen and (max-width: 900px) {
@@ -40,8 +40,8 @@ const styles = {
         }
     `,
     avatarSpacer: css`
-        flex: 0.9;
-        min-width: 260px;
+        flex: 1;
+        min-width: 300px;
         pointer-events: none;
         @media screen and (max-width: 900px) {
             flex: 1;

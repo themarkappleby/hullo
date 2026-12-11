@@ -10,31 +10,6 @@ const styles = {
         z-index: 999;
         overflow: hidden;
         pointer-events: none;
-        &.paused {
-            background: rgba(0,0,0,0.4);
-            pointer-events: auto;
-            &:before {
-                display: block;
-                content: "Click to look around";
-                position: absolute;
-                top: 50%;
-                left: 50%;
-                transform: translate(-50%, -50%);
-                font-size: 22px;
-                color: white;
-                text-shadow: 1px 1px 3px rgba(0,0,0,0.4);
-                pointer-events: none;
-            }
-        }
-        .cursorLockTarget {
-            position: absolute;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            pointer-events: auto;
-            cursor: pointer;
-        }
     `,
     toast: css`
         position: absolute;

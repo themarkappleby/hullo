@@ -67,9 +67,11 @@ const Meeting = ({
 
     const videos = useRef(null);
     const controlsRef = useRef(null);
+    const canvasElRef = useRef(null);
     const [navigationMode, setNavigationMode] = useState(getStoredNavMode);
     const [hasClickInteracted, setHasClickInteracted] = useState(false);
     const [cursorLocked, setCursorLocked] = useState(() => !!document.pointerLockElement);
+    const [isRealPointerLocked, setIsRealPointerLocked] = useState(() => !!document.pointerLockElement);
     const [isNearTV, setIsNearTV] = useState(false);
     const [tvDistance, setTvDistance] = useState(Infinity);
     const [qualityMode, setQualityMode] = useState(getStoredQualityMode);
@@ -102,6 +104,30 @@ const Meeting = ({
       } catch (_) {}
     }, []);
 
+    // Keep cursorLocked synced with real browser pointer lock state,
+    // while allowing unlocked cursor-look mode if pointer lock is unavailable (e.g. Steam Deck Gamescope)
+    const fallbackActiveRef = useRef(false);
+
+    const engageWasdLook = useCallback(() => {
+      if (document.pointerLockElement) {
+        fallbackActiveRef.current = false;
+        setIsRealPointerLocked(true);
+        setCursorLocked(true);
+        return;
+      }
+      fallbackActiveRef.current = true;
+      setCursorLocked(true);
+      const canvasEl = canvasElRef.current;
+      if (canvasEl && canvasEl.requestPointerLock) {
+        try {
+          const lockPromise = canvasEl.requestPointerLock();
+          if (lockPromise && typeof lockPromise.catch === 'function') {
+            lockPromise.catch(() => {});
+          }
+        } catch (_) {}
+      }
+    }, []);
+
     const handleSelectNavigationMode = useCallback((mode) => {
       if (mode !== 'click' && mode !== 'wasd') return;
       setNavigationMode(mode);
@@ -117,22 +143,18 @@ const Meeting = ({
           } catch (_) {}
         }
       } else {
-        fallbackActiveRef.current = false;
-        setCursorLocked(false);
+        engageWasdLook();
       }
-    }, []);
+    }, [engageWasdLook]);
 
     const handleClickModeInteract = useCallback(() => {
       setHasClickInteracted(true);
     }, []);
 
-    // Keep cursorLocked synced with real browser pointer lock state,
-    // while allowing fallback drag-look mode if pointer lock is unavailable (e.g. Steam Deck Gamescope)
-    const fallbackActiveRef = useRef(false);
-
     useEffect(() => {
       const onPointerLockChange = () => {
         const locked = !!document.pointerLockElement;
+        setIsRealPointerLocked(locked);
         if (locked) {
           fallbackActiveRef.current = false;
           setCursorLocked(true);
@@ -141,7 +163,7 @@ const Meeting = ({
         }
       };
       const onPointerLockError = () => {
-        // If browser/OS refuses Pointer Lock, dismiss overlay and enable drag-look + WASD
+        // If browser/OS refuses Pointer Lock, stay active in unlocked cursor-look + WASD mode
         fallbackActiveRef.current = true;
         setCursorLocked(true);
       };
@@ -151,27 +173,6 @@ const Meeting = ({
         document.removeEventListener('pointerlockchange', onPointerLockChange);
         document.removeEventListener('pointerlockerror', onPointerLockError);
       };
-    }, []);
-
-    const handleRequestLock = useCallback(() => {
-      if (document.pointerLockElement) {
-        setCursorLocked(true);
-        return;
-      }
-      try {
-        controlsRef.current?.lock();
-      } catch (_) {
-        fallbackActiveRef.current = true;
-        setCursorLocked(true);
-        return;
-      }
-      // If pointer lock silently fails to engage (e.g. Wayland/Gamescope), fall back to drag-look
-      setTimeout(() => {
-        if (!document.pointerLockElement) {
-          fallbackActiveRef.current = true;
-          setCursorLocked(true);
-        }
-      }, 250);
     }, []);
 
     const localParticipant = useMemo(
@@ -352,11 +353,13 @@ const Meeting = ({
       }
     }, [screenShare, startLocalScreenShare, stopLocalScreenShare]);
 
-    // Hotkey [E] to start sharing when near the TV, or stop sharing from anywhere (active meeting only)
+    // Hotkeys inside active meeting:
+    // - [E]: start sharing when near the TV, or stop sharing from anywhere
+    // - [W]: instantly switch from Point & Click into active WASD walking mode
     useEffect(() => {
       if (!isMeetingActive) return;
       const onKeyDown = (event) => {
-        if (event.repeat) return;
+        if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
         const tag = event.target?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return;
         if (event.code === 'KeyE') {
@@ -364,11 +367,26 @@ const Meeting = ({
             event.preventDefault();
             handleToggleScreenShare();
           }
+        } else if (event.code === 'KeyW' && navigationMode === 'click') {
+          setNavigationMode('wasd');
+          try {
+            window.localStorage.setItem(NAV_MODE_STORAGE_KEY, 'wasd');
+          } catch (_) {}
+          engageWasdLook();
+        } else if (
+          navigationMode === 'wasd' &&
+          !cursorLocked &&
+          (event.code === 'KeyW' || event.code === 'KeyA' || event.code === 'KeyS' || event.code === 'KeyD')
+        ) {
+          engageWasdLook();
+        } else if (event.code === 'Escape' && navigationMode === 'wasd' && fallbackActiveRef.current) {
+          fallbackActiveRef.current = false;
+          setCursorLocked(false);
         }
       };
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
-    }, [isMeetingActive, screenShare, handleToggleScreenShare]);
+    }, [isMeetingActive, navigationMode, cursorLocked, screenShare, handleToggleScreenShare, engageWasdLook]);
 
     // Clean up local screen share on unmount
     useEffect(() => {
@@ -386,6 +404,9 @@ const Meeting = ({
         <Canvas
           dpr={qualitySettings.dpr}
           gl={{ antialias: false, powerPreference: 'high-performance' }}
+          onCreated={({ gl }) => {
+            canvasElRef.current = gl.domElement;
+          }}
         >
           <AdaptiveResolution
             enabled={qualityMode === 'auto'}
@@ -438,11 +459,14 @@ const Meeting = ({
                   onMove={handleMove}
                   onCameraUpdate={handleCameraUpdate}
                   onClickModeInteract={handleClickModeInteract}
+                  onRequestLock={engageWasdLook}
                   onLock={() => {
                     fallbackActiveRef.current = false;
+                    setIsRealPointerLocked(true);
                     setCursorLocked(true);
                   }}
                   onUnlock={() => {
+                    setIsRealPointerLocked(false);
                     if (!fallbackActiveRef.current) setCursorLocked(false);
                   }}
                 />
@@ -459,12 +483,11 @@ const Meeting = ({
               participants={remoteParticipants.length + 1}
               navigationMode={navigationMode}
               hasClickInteracted={hasClickInteracted}
-              cursorLocked={cursorLocked}
+              isRealPointerLocked={isRealPointerLocked}
               isLocalScreenSharing={!!screenShare?.isLocal}
               qualityMode={qualityMode}
               qualityLabel={qualitySettings.label}
               fps={currentFps}
-              onRequestLock={handleRequestLock}
               onToggleScreenShare={handleToggleScreenShare}
               onSelectQualityMode={handleSelectQualityMode}
               onSelectNavigationMode={handleSelectNavigationMode}

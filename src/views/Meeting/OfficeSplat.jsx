@@ -6,15 +6,15 @@ import { shaderMaterial } from '@react-three/drei';
 const SH_C0 = 0.28209479177387814;
 const SQRT2 = Math.SQRT2;
 const _mvMatrix = new THREE.Matrix4();
-const _mvpMatrix = new THREE.Matrix4();
 
 // Improved Gaussian Splat renderer supporting both .splat and PlayCanvas SOG v2 (.sog):
 // 1. Computes exact vertex count from the decompressed ArrayBuffer / SOG meta.json.
 // 2. Decodes SOG v2 WebP textures via WebGL2 FBO readPixels with premultiplyAlpha disabled.
 // 3. Converts sRGB -> linear once per splat in the vertex shader and shrinks translucent
 //    quad bounds to their visible (> 1/255) opacity radius to cut GPU overdraw.
-// 4. Performs full 3D frustum culling in the 4-float sort worker and uploads only the active
-//    instance range (updateRange) with camera-stationary sort skipping.
+// 4. Uses a cache-friendly 16k-bucket 360° sort worker (so rapid camera turns never expose
+//    culled black borders while the GPU vertex shader handles exact per-frame frustum
+//    culling), partial GPU index uploads (updateRange), and stationary-camera sort skipping.
 const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
   {
     alphaTest: 0,
@@ -59,8 +59,8 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
       vec4 camspace = modelViewMatrix * center;
       vec4 pos2d = projectionMatrix * camspace;
 
-      float bounds = 1.2 * pos2d.w;
-      if (pos2d.z < -pos2d.w || pos2d.x < -bounds || pos2d.x > bounds
+      float bounds = 1.3 * pos2d.w;
+      if (pos2d.w <= 0.0 || pos2d.z < -pos2d.w || pos2d.x < -bounds || pos2d.x > bounds
         || pos2d.y < -bounds || pos2d.y > bounds) {
         gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
         return;
@@ -151,13 +151,14 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
 extend({ SharpSplatMaterial });
 
 function createSortWorker(self) {
+  const SORT_BUCKETS = 16384; // 128 * 128 — cache-friendly (~128 KB) with sub-mm room precision
   let centers = null; // 4 floats per splat: [cx, cy, cz, size]
   let offset = 0;
   let depthList = null;
   let sizeList = null;
   let validIndexList = null;
-  const counts0 = new Uint32Array(256 * 256);
-  const starts0 = new Uint32Array(256 * 256);
+  const counts0 = new Uint32Array(SORT_BUCKETS);
+  const starts0 = new Uint32Array(SORT_BUCKETS);
 
   function ensureScratch(vertexCount) {
     if (!depthList || depthList.length < vertexCount) {
@@ -167,39 +168,30 @@ function createSortWorker(self) {
     }
   }
 
-  function sortSplats(view, mvp, hashed = false, cullThreshold = 0.00001) {
+  function sortSplats(view, hashed = false, cullThreshold = 0.00001) {
     const vertexCount = offset >> 2;
     if (vertexCount <= 0) return new Uint32Array(0);
     ensureScratch(vertexCount);
 
-    const threshold = -cullThreshold;
-    const v0 = view[0];
-    const v1 = view[1];
-    const v2 = view[2];
-    const v3 = view[3];
-
-    const m0 = mvp[0], m4 = mvp[4], m8 = mvp[8], m12 = mvp[12];
-    const m1 = mvp[1], m5 = mvp[5], m9 = mvp[9], m13 = mvp[13];
-    const m3 = mvp[3], m7 = mvp[7], m11 = mvp[11], m15 = mvp[15];
+    const z0 = view[0], z1 = view[1], z2 = view[2], z3 = view[3];
 
     let maxDepth = -Infinity;
     let minDepth = Infinity;
     let validCount = 0;
 
+    // Keep all 360° non-culled splats in the sorted index buffer so even instantaneous
+    // camera whip-pans never reveal black viewport borders before the async worker catches
+    // up; the GPU vertex shader cheaply discards off-screen splats on the live frame.
     for (let i = 0, j = 0; i < vertexCount; i++, j += 4) {
+      const size = centers[j + 3];
+      if (!hashed && size === 0) continue;
       const x = centers[j];
       const y = centers[j + 1];
       const z = centers[j + 2];
-      const depth = v0 * x + v1 * y + v2 * z + v3;
+      const depth = z0 * x + z1 * y + z2 * z + z3;
       if (!hashed) {
-        if (depth >= 0 || centers[j + 3] <= threshold * depth) continue;
-        const clipW = m3 * x + m7 * y + m11 * z + m15;
-        if (clipW <= 0) continue;
-        const limit = 1.25 * clipW;
-        const clipX = m0 * x + m4 * y + m8 * z + m12;
-        if (clipX < -limit || clipX > limit) continue;
-        const clipY = m1 * x + m5 * y + m9 * z + m13;
-        if (clipY < -limit || clipY > limit) continue;
+        const absDepth = depth < 0 ? -depth : depth;
+        if (size <= cullThreshold * absDepth) continue;
       }
       depthList[validCount] = depth;
       validIndexList[validCount] = i;
@@ -211,7 +203,7 @@ function createSortWorker(self) {
     if (validCount === 0) return new Uint32Array(0);
 
     const depthRange = maxDepth - minDepth || 1;
-    const depthInv = (256 * 256 - 1) / depthRange;
+    const depthInv = (SORT_BUCKETS - 1) / depthRange;
     counts0.fill(0);
     for (let i = 0; i < validCount; i++) {
       const bucket = ((depthList[i] - minDepth) * depthInv) | 0;
@@ -219,7 +211,7 @@ function createSortWorker(self) {
       counts0[bucket]++;
     }
     starts0[0] = 0;
-    for (let i = 1; i < 256 * 256; i++) {
+    for (let i = 1; i < SORT_BUCKETS; i++) {
       starts0[i] = starts0[i - 1] + counts0[i - 1];
     }
     const depthIndex = new Uint32Array(validCount);
@@ -246,7 +238,6 @@ function createSortWorker(self) {
       if (centers !== null && offset > 0) {
         const indices = sortSplats(
           new Float32Array(e.data.view),
-          new Float32Array(e.data.mvp),
           e.data.hashed,
           e.data.cullThreshold
         );
@@ -696,47 +687,47 @@ function updateSplat(camera, shared, target, hashed, cullThreshold) {
     if (hashed && target.sorted) return;
 
     _mvMatrix.multiplyMatrices(camera.matrixWorldInverse, target.matrixWorld);
-    _mvpMatrix.multiplyMatrices(camera.projectionMatrix, _mvMatrix);
     const mv = _mvMatrix.elements;
-    const mvp = _mvpMatrix.elements;
+    const vz0 = mv[2], vz1 = mv[6], vz2 = mv[10], vz3 = mv[14];
 
-    // Skip redundant sorts when the camera frustum and detail budget are unchanged and all chunks are loaded
+    // Skip redundant sorts when the camera view axis and detail budget are unchanged and all chunks are loaded
     if (
       shared.loaded &&
-      target.lastMvp &&
+      target.lastView &&
       target.sortedVertexCount === shared.loadedVertexCount &&
       target.lastCullThreshold === cullThreshold
     ) {
-      const lm = target.lastMvp;
-      let unchanged = true;
-      for (let i = 0; i < 16; i++) {
-        if (Math.abs(mvp[i] - lm[i]) >= 1e-4) {
-          unchanged = false;
-          break;
-        }
+      const lv = target.lastView;
+      if (
+        Math.abs(vz0 - lv[0]) < 1e-4 &&
+        Math.abs(vz1 - lv[1]) < 1e-4 &&
+        Math.abs(vz2 - lv[2]) < 1e-4 &&
+        Math.abs(vz3 - lv[3]) < 1e-4
+      ) {
+        return;
       }
-      if (unchanged) return;
     }
 
     target.ready = false;
-    if (!target.lastMvp) target.lastMvp = new Float32Array(16);
-    target.lastMvp.set(mvp);
+    if (!target.lastView) target.lastView = new Float32Array(4);
+    target.lastView[0] = vz0;
+    target.lastView[1] = vz1;
+    target.lastView[2] = vz2;
+    target.lastView[3] = vz3;
     target.sortedVertexCount = shared.loadedVertexCount;
     target.lastCullThreshold = cullThreshold;
 
-    const view = new Float32Array([mv[2], mv[6], mv[10], mv[14]]);
-    const mvpCopy = new Float32Array(mvp);
+    const view = new Float32Array([vz0, vz1, vz2, vz3]);
     shared.worker.postMessage(
       {
         method: 'sort',
         src: shared.url,
         key: target.uuid,
         view: view.buffer,
-        mvp: mvpCopy.buffer,
         hashed,
         cullThreshold,
       },
-      [view.buffer, mvpCopy.buffer]
+      [view.buffer]
     );
     if (hashed && shared.loaded) target.sorted = true;
   }
@@ -746,7 +737,7 @@ function connectSplat(shared, target) {
   if (!shared.loading) uploadAllSplats(shared);
   shared.targets.add(target);
   target.ready = false;
-  target.lastMvp = null;
+  target.lastView = null;
   target.sortedVertexCount = 0;
   target.lastCullThreshold = null;
   target.viewport = new THREE.Vector4();
