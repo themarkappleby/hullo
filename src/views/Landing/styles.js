@@ -115,12 +115,13 @@ const styles = {
         position: relative;
         input[type="text"] {
             box-sizing: border-box;
-            font-size: 1.75rem;
+            font-size: 1.15rem;
             font-weight: 400;
+            letter-spacing: 0.02em;
             height: 100%;
             min-height: 55px;
-            padding: 0 160px 0 20px;
-            width: 300px;
+            padding: 0 148px 0 18px;
+            width: 340px;
             max-width: 100%;
             margin: 0;
             border-radius: 25px;

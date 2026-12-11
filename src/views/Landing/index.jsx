@@ -2,9 +2,9 @@
 import { useRef, useState, useEffect } from 'react';
 import styles from './styles';
 import Button from '../../components/Button';
+import { getMeetingCodeFromLocation, isValidMeetingCode } from '../../HulloMeeting';
 
-const urlParams = new URLSearchParams(window.location.search);
-const meetingCodeParam = urlParams.get('id');
+const meetingCodeParam = getMeetingCodeFromLocation();
 
 const Landing = ({
     onStart,
@@ -52,9 +52,11 @@ const Landing = ({
         onStart();
     };
 
+    const canJoin = isValidMeetingCode(meetingCode);
+
     const joinMeeting = (e) => {
         e.preventDefault();
-        if (connecting || exiting || meetingCode.length !== 6) return;
+        if (connecting || exiting || !canJoin) return;
         onJoin(meetingCode);
     };
 
@@ -77,17 +79,20 @@ const Landing = ({
                                     <input
                                         value={meetingCode}
                                         onChange={(e) => {
-                                            if (/^\d{0,6}$/.test(e.target.value)) {
-                                                setMeetingCode(e.target.value);
+                                            const sanitized = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
+                                            if (sanitized.length <= 20) {
+                                                setMeetingCode(sanitized);
                                             }
                                         }}
-                                        maxLength={6}
+                                        maxLength={20}
                                         ref={codeInputRef}
                                         type="text"
-                                        placeholder="362801"
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        placeholder="k7m2-p9xr-4vbn"
                                         disabled={connecting || exiting}
                                     />
-                                    <Button type="submit" disabled={meetingCode.length !== 6 || connecting || exiting}>
+                                    <Button type="submit" disabled={!canJoin || connecting || exiting}>
                                         {connecting ? 'Joining...' : 'Join Meeting'}
                                     </Button>
                                 </form>

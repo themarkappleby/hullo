@@ -1,5 +1,6 @@
 import { StrictMode, Suspense, useCallback, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import './analytics'
 import './styles.css'
 import Landing from './views/Landing';
 import Meeting from './views/Meeting';
@@ -8,10 +9,14 @@ import HulloParticipant from './HulloParticipant';
 
 const PERMISSIONS_MSG = 'To participate in a meeting, please allow camera and microphone access.'
 const DEFAULT_POSITION = [-0.06727645665744926, 1.65, -0.06728071925570354]
+const MAX_COORD_ABS = 50
+const MAX_ROT_ABS = Math.PI * 2
 const urlParams = new URLSearchParams(window.location.search)
-const IS_PREVIEW = urlParams.has('preview')
-const IS_DEMO_JOIN = urlParams.has('demo')
 const IS_LOCALHOST = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+const IS_PREVIEW = (import.meta.env.DEV || IS_LOCALHOST) && urlParams.has('preview')
+const IS_DEMO_JOIN = (import.meta.env.DEV || IS_LOCALHOST) && urlParams.has('demo')
+
+const clampCoord = (v, maxAbs) => Math.max(-maxAbs, Math.min(maxAbs, v))
 
 function createLocalFallbackStream() {
   try {
@@ -83,17 +88,26 @@ const App = () => {
     participant.rotation = [0, 0, 0];
   };
 
-  const handleIncomingLocationData = (data) => {
-    const parts = data.split(',');
-    const remoteId = parts[0];
-    const position = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
-    const rotation = [Number(parts[4]), Number(parts[5]), Number(parts[6])];
-    if (position.some((v) => !Number.isFinite(v)) || rotation.some((v) => !Number.isFinite(v))) {
+  const handleIncomingLocationData = (message) => {
+    const senderId = typeof message === 'object' ? message?.senderId : null;
+    const payload = typeof message === 'object' ? message?.payload : message;
+    if (!senderId || typeof payload !== 'string') return;
+    const parts = payload.split(',');
+    // Support both legacy "<id>,x,y,z,rx,ry,rz" and "x,y,z,rx,ry,rz" while always
+    // binding updates to the authenticated connection.peer (senderId).
+    const offset = parts.length === 7 ? 1 : parts.length === 6 ? 0 : -1;
+    if (offset < 0) return;
+
+    const rawPos = [Number(parts[offset]), Number(parts[offset + 1]), Number(parts[offset + 2])];
+    const rawRot = [Number(parts[offset + 3]), Number(parts[offset + 4]), Number(parts[offset + 5])];
+    if (rawPos.some((v) => !Number.isFinite(v)) || rawRot.some((v) => !Number.isFinite(v))) {
       return;
     }
+    const position = rawPos.map((v) => clampCoord(v, MAX_COORD_ABS));
+    const rotation = rawRot.map((v) => clampCoord(v, MAX_ROT_ABS));
     setParticipants((prevParticipants) => {
       return prevParticipants.map((participant) => {
-        if (participant.id === remoteId) {
+        if (!participant.isLocal && participant.id === senderId) {
           participant.position = position;
           participant.rotation = rotation;
         }

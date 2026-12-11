@@ -5,6 +5,8 @@ const SCREEN_START_PREFIX = 's1,';
 const SCREEN_STOP_PREFIX = 's0,';
 const SCREEN_CALL_META = { type: 'screen' };
 const CALL_GLARE_DELAY_MS = 1200;
+const CALL_MEMBERSHIP_GRACE_MS = 400;
+const MAX_DATA_MESSAGE_LENGTH = 256;
 
 export default class HulloParticipant {
     id = null;
@@ -57,25 +59,40 @@ export default class HulloParticipant {
         this.meeting.broadcast(message);
     }
 
+    _isKnownMeetingMember(peerId) {
+        if (!peerId || typeof peerId !== 'string') return false;
+        return this.meeting.members.some(
+            (member) => member && member !== this.meeting.self && member.peer === peerId
+        );
+    }
+
     _initData() {
-        this.meeting.on('data', (data) => {
-            if (typeof data !== 'string' || !data.length) return;
+        this.meeting.on('data', (data, connection) => {
+            const senderId = connection?.peer;
+            if (
+                !senderId ||
+                typeof data !== 'string' ||
+                !data.length ||
+                data.length > MAX_DATA_MESSAGE_LENGTH
+            ) {
+                return;
+            }
             if (data[0] === MOVE_DATA_FLAG) {
                 const payload = data.substring(1);
-                this._emit('recieve_location_data', payload);
+                // Always bind updates to the authenticated connection.peer, never a spoofable payload ID
+                this._emit('recieve_location_data', { senderId, payload });
             } else if (data.startsWith(SCREEN_START_PREFIX)) {
-                const sharerId = data.substring(SCREEN_START_PREFIX.length);
-                if (sharerId && sharerId !== this.id) {
-                    // Another user took over the TV screen
+                if (senderId !== this.id) {
+                    // Another verified meeting member took over the TV screen
                     if (this._screenStream) {
                         this.stopScreenShare({ broadcast: false });
                     }
-                    this._activeScreenSharerId = sharerId;
+                    this._activeScreenSharerId = senderId;
                 }
             } else if (data.startsWith(SCREEN_STOP_PREFIX)) {
-                const sharerId = data.substring(SCREEN_STOP_PREFIX.length);
-                if (!this._activeScreenSharerId || this._activeScreenSharerId === sharerId) {
-                    this._clearIncomingScreenCall(sharerId);
+                // Only the active sharer can stop their own screen share
+                if (this._activeScreenSharerId === senderId) {
+                    this._clearIncomingScreenCall(senderId);
                 }
             }
         });
@@ -233,12 +250,33 @@ export default class HulloParticipant {
             }
         });
 
-        peer.on('call', (call) => {
+        const acceptVerifiedCall = (call) => {
             if (call.metadata?.type === SCREEN_CALL_META.type) {
                 this._handleIncomingScreenCall(call);
                 return;
             }
             this._attachMediaCall(call, { answer: true });
+        };
+
+        peer.on('call', (call) => {
+            if (!call?.peer || call.peer === this.id) {
+                try { call?.close(); } catch (_) {}
+                return;
+            }
+            if (this._isKnownMeetingMember(call.peer)) {
+                acceptVerifiedCall(call);
+                return;
+            }
+            // Brief grace window in case an authorized peer's media call arrives right before
+            // their data channel finishes opening; reject unknown callers without answering.
+            setTimeout(() => {
+                if (this.meeting?.self === peer && this._isKnownMeetingMember(call.peer)) {
+                    acceptVerifiedCall(call);
+                } else {
+                    console.warn('Rejected media call from unverified peer:', call.peer);
+                    try { call.close(); } catch (_) {}
+                }
+            }, CALL_MEMBERSHIP_GRACE_MS);
         });
     }
 
