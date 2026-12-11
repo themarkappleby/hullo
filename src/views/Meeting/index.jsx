@@ -164,8 +164,15 @@ const Meeting = ({
       }, 250);
     }, []);
 
-    const localParticipant = participants.find((p) => p.isLocal) || null;
-    const remoteParticipants = participants.filter((p) => !p.isLocal);
+    const localParticipant = useMemo(
+      () => participants.find((p) => p.isLocal) || null,
+      [participants]
+    );
+    const remoteParticipants = useMemo(
+      () => participants.filter((p) => !p.isLocal),
+      [participants]
+    );
+    const lastAudioUpdateRef = useRef(0);
 
     const getParticipantVideo = useCallback((id) => {
       if (!id) return null;
@@ -173,7 +180,7 @@ const Meeting = ({
     }, []);
 
     const updateAudioVolumes = useCallback(() => {
-      if (!localParticipant) return;
+      if (!localParticipant || remoteParticipants.length === 0) return;
       const distances = calculateDistances(localParticipant, remoteParticipants);
       distances.forEach((d) => {
         const video = getParticipantVideo(d.id);
@@ -189,18 +196,20 @@ const Meeting = ({
 
     const handleMove = useCallback((coordinates) => {
       if (!localParticipant) return;
+      // Mutate local coordinates in-place to avoid triggering 30 Hz full-tree React re-renders
+      localParticipant.position = coordinates.position;
+      localParticipant.rotation = coordinates.rotation;
       const message = `m${localParticipant.id},${coordinates.position.join(',')},${coordinates.rotation.join(',')}`;
-      setParticipants((prevParticipants) => {
-        return prevParticipants?.map((p) => {
-          if (p.id === localParticipant.id) {
-            p.position = coordinates.position;
-            p.rotation = coordinates.rotation;
-          }
-          return p;
-        });
-      });
       localParticipant.broadcast(message);
-    }, [localParticipant, setParticipants]);
+
+      if (remoteParticipants.length > 0) {
+        const now = performance.now();
+        if (now - lastAudioUpdateRef.current >= 150) {
+          lastAudioUpdateRef.current = now;
+          updateAudioVolumes();
+        }
+      }
+    }, [localParticipant, remoteParticipants.length, updateAudioVolumes]);
 
     const handleCameraUpdate = useCallback((camera) => {
       const cameraPos = camera.position;
@@ -365,9 +374,8 @@ const Meeting = ({
     return (
       <>
         <Canvas
-          shadows
           dpr={qualitySettings.dpr}
-          gl={{ antialias: true, powerPreference: 'high-performance' }}
+          gl={{ antialias: false, powerPreference: 'high-performance' }}
         >
           <AdaptiveResolution
             enabled={qualityMode === 'auto'}

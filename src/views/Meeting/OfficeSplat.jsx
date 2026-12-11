@@ -6,15 +6,15 @@ import { shaderMaterial } from '@react-three/drei';
 const SH_C0 = 0.28209479177387814;
 const SQRT2 = Math.SQRT2;
 const _mvMatrix = new THREE.Matrix4();
+const _mvpMatrix = new THREE.Matrix4();
 
 // Improved Gaussian Splat renderer supporting both .splat and PlayCanvas SOG v2 (.sog):
 // 1. Computes exact vertex count from the decompressed ArrayBuffer / SOG meta.json.
-// 2. Decodes SOG v2 WebP textures via WebGL2 FBO readPixels with premultiplyAlpha disabled
-//    so quantized quaternion modes and SH0 codebook indices are bit-exact.
-// 3. Preserves raw 8-bit sRGB in the GPU texture and decodes sRGB -> linear in 32-bit float
-//    in the fragment shader (no 8-bit linear shadow crushing).
-// 4. Uses a compact 4-float-per-splat sort worker with pre-allocated scratch buffers and
-//    camera-motion skip so multi-million-splat scenes stay smooth.
+// 2. Decodes SOG v2 WebP textures via WebGL2 FBO readPixels with premultiplyAlpha disabled.
+// 3. Converts sRGB -> linear once per splat in the vertex shader and shrinks translucent
+//    quad bounds to their visible (> 1/255) opacity radius to cut GPU overdraw.
+// 4. Performs full 3D frustum culling in the 4-float sort worker and uploads only the active
+//    instance range (updateRange) with camera-stationary sort skipping.
 const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
   {
     alphaTest: 0,
@@ -45,6 +45,12 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
       return vec2(float(v1), float(v0));
     }
 
+    vec3 srgbToLinear(vec3 c) {
+      vec3 low = c / 12.92;
+      vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+      return mix(low, high, step(vec3(0.04045), c));
+    }
+
     void main() {
       ivec2 texSize = textureSize(centerAndScaleTexture, 0);
       ivec2 texPos = ivec2(splatIndex % uint(texSize.x), splatIndex / uint(texSize.x));
@@ -61,6 +67,13 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
       }
 
       uvec4 covAndColorData = texelFetch(covAndColorTexture, texPos, 0);
+      uint colorUint = covAndColorData.w;
+      float alpha = float(colorUint >> uint(24)) / 255.0;
+      if (alpha < 0.004) {
+        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+        return;
+      }
+
       vec2 cov3D_M11_M12 = unpackInt16(covAndColorData.x) * centerAndScaleData.w;
       vec2 cov3D_M13_M22 = unpackInt16(covAndColorData.y) * centerAndScaleData.w;
       vec2 cov3D_M23_M33 = unpackInt16(covAndColorData.z) * centerAndScaleData.w;
@@ -90,19 +103,25 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
       vec2 diagonalVector = normalize(vec2(offDiagonal, lambda1 - diagonal1));
       vec2 v1 = min(sqrt(2.0 * lambda1), 1024.0) * diagonalVector;
       vec2 v2 = min(sqrt(2.0 * lambda2), 1024.0) * vec2(diagonalVector.y, -diagonalVector.x);
-      uint colorUint = covAndColorData.w;
-      vColor = vec4(
+
+      // Decode sRGB -> linear once per splat (not per overdrawn fragment)
+      vec3 srgb = vec3(
         float(colorUint & uint(0xFF)) / 255.0,
         float((colorUint >> uint(8)) & uint(0xFF)) / 255.0,
-        float((colorUint >> uint(16)) & uint(0xFF)) / 255.0,
-        float(colorUint >> uint(24)) / 255.0
+        float((colorUint >> uint(16)) & uint(0xFF)) / 255.0
       );
-      vPosition = position;
+      vColor = vec4(srgbToLinear(srgb), alpha);
+
+      // Tighten quad extent to the visible (> 1/255) opacity radius to reduce alpha overdraw
+      float maxR2 = min(4.0, log(255.0 * alpha));
+      float quadScale = sqrt(max(0.0, maxR2)) * 0.5;
+      vec2 scaledPos = position.xy * quadScale;
+      vPosition = vec3(scaledPos, 0.0);
 
       gl_Position = vec4(
         vCenter
-          + position.x * v2 / viewport * 2.0
-          + position.y * v1 / viewport * 2.0,
+          + scaledPos.x * v2 / viewport * 2.0
+          + scaledPos.y * v1 / viewport * 2.0,
         pos2d.z / pos2d.w,
         1.0
       );
@@ -114,17 +133,12 @@ const SharpSplatMaterial = /* @__PURE__ */ shaderMaterial(
     in vec4 vColor;
     in vec3 vPosition;
 
-    vec3 srgbToLinear(vec3 c) {
-      vec3 low = c / 12.92;
-      vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
-      return mix(low, high, step(vec3(0.04045), c));
-    }
-
     void main() {
       float A = -dot(vPosition.xy, vPosition.xy);
       if (A < -4.0) discard;
       float B = exp(A) * vColor.a;
-      vec4 diffuseColor = vec4(srgbToLinear(vColor.rgb), B);
+      if (B < 0.0039) discard;
+      vec4 diffuseColor = vec4(vColor.rgb, B);
       #include <alphatest_fragment>
       #include <alphahash_fragment>
       gl_FragColor = diffuseColor;
@@ -153,7 +167,7 @@ function createSortWorker(self) {
     }
   }
 
-  function sortSplats(view, hashed = false, cullThreshold = 0.00001) {
+  function sortSplats(view, mvp, hashed = false, cullThreshold = 0.00001) {
     const vertexCount = offset >> 2;
     if (vertexCount <= 0) return new Uint32Array(0);
     ensureScratch(vertexCount);
@@ -164,19 +178,34 @@ function createSortWorker(self) {
     const v2 = view[2];
     const v3 = view[3];
 
+    const m0 = mvp[0], m4 = mvp[4], m8 = mvp[8], m12 = mvp[12];
+    const m1 = mvp[1], m5 = mvp[5], m9 = mvp[9], m13 = mvp[13];
+    const m3 = mvp[3], m7 = mvp[7], m11 = mvp[11], m15 = mvp[15];
+
     let maxDepth = -Infinity;
     let minDepth = Infinity;
     let validCount = 0;
 
     for (let i = 0, j = 0; i < vertexCount; i++, j += 4) {
-      const depth = v0 * centers[j] + v1 * centers[j + 1] + v2 * centers[j + 2] + v3;
-      if (hashed || (depth < 0 && centers[j + 3] > threshold * depth)) {
-        depthList[validCount] = depth;
-        validIndexList[validCount] = i;
-        validCount++;
-        if (depth > maxDepth) maxDepth = depth;
-        if (depth < minDepth) minDepth = depth;
+      const x = centers[j];
+      const y = centers[j + 1];
+      const z = centers[j + 2];
+      const depth = v0 * x + v1 * y + v2 * z + v3;
+      if (!hashed) {
+        if (depth >= 0 || centers[j + 3] <= threshold * depth) continue;
+        const clipW = m3 * x + m7 * y + m11 * z + m15;
+        if (clipW <= 0) continue;
+        const limit = 1.25 * clipW;
+        const clipX = m0 * x + m4 * y + m8 * z + m12;
+        if (clipX < -limit || clipX > limit) continue;
+        const clipY = m1 * x + m5 * y + m9 * z + m13;
+        if (clipY < -limit || clipY > limit) continue;
       }
+      depthList[validCount] = depth;
+      validIndexList[validCount] = i;
+      validCount++;
+      if (depth > maxDepth) maxDepth = depth;
+      if (depth < minDepth) minDepth = depth;
     }
 
     if (validCount === 0) return new Uint32Array(0);
@@ -217,6 +246,7 @@ function createSortWorker(self) {
       if (centers !== null && offset > 0) {
         const indices = sortSplats(
           new Float32Array(e.data.view),
+          new Float32Array(e.data.mvp),
           e.data.hashed,
           e.data.cullThreshold
         );
@@ -466,7 +496,6 @@ async function uploadAllSplats(shared) {
   shared.loading = true;
   const totalVertices = shared.numVertices;
   const chunkSize = shared.chunkSize;
-  const rawBytes = shared.format === 'splat' ? new Uint8Array(shared.rawBuffer) : null;
 
   let processed = 0;
   while (processed < totalVertices) {
@@ -476,9 +505,7 @@ async function uploadAllSplats(shared) {
       centers = pushSogChunk(shared, processed, count);
     } else {
       const byteStart = processed * shared.rowLength;
-      const byteEnd = byteStart + count * shared.rowLength;
-      const slice = rawBytes.slice(byteStart, byteEnd);
-      centers = pushSplatBuffer(shared, slice.buffer, count);
+      centers = pushSplatBuffer(shared, shared.rawBuffer, byteStart, count);
     }
 
     shared.worker.postMessage(
@@ -519,46 +546,47 @@ function updateSplat(camera, shared, target, hashed, cullThreshold) {
     if (hashed && target.sorted) return;
 
     _mvMatrix.multiplyMatrices(camera.matrixWorldInverse, target.matrixWorld);
-    const e = _mvMatrix.elements;
-    const v0 = e[2];
-    const v1 = -e[6];
-    const v2 = e[10];
-    const v3 = e[14];
+    _mvpMatrix.multiplyMatrices(camera.projectionMatrix, _mvMatrix);
+    const mv = _mvMatrix.elements;
+    const mvp = _mvpMatrix.elements;
 
-    // Skip redundant sorts when the camera and detail budget are unchanged and all chunks are loaded
+    // Skip redundant sorts when the camera frustum and detail budget are unchanged and all chunks are loaded
     if (
       shared.loaded &&
-      target.lastView &&
+      target.lastMvp &&
       target.sortedVertexCount === shared.loadedVertexCount &&
       target.lastCullThreshold === cullThreshold
     ) {
-      const lv = target.lastView;
-      if (
-        Math.abs(v0 - lv[0]) < 1e-4 &&
-        Math.abs(v1 - lv[1]) < 1e-4 &&
-        Math.abs(v2 - lv[2]) < 1e-4 &&
-        Math.abs(v3 - lv[3]) < 1e-4
-      ) {
-        return;
+      const lm = target.lastMvp;
+      let unchanged = true;
+      for (let i = 0; i < 16; i++) {
+        if (Math.abs(mvp[i] - lm[i]) >= 1e-4) {
+          unchanged = false;
+          break;
+        }
       }
+      if (unchanged) return;
     }
 
     target.ready = false;
-    target.lastView = [v0, v1, v2, v3];
+    if (!target.lastMvp) target.lastMvp = new Float32Array(16);
+    target.lastMvp.set(mvp);
     target.sortedVertexCount = shared.loadedVertexCount;
     target.lastCullThreshold = cullThreshold;
 
-    const view = new Float32Array([v0, v1, v2, v3]);
+    const view = new Float32Array([mv[2], mv[6], mv[10], mv[14]]);
+    const mvpCopy = new Float32Array(mvp);
     shared.worker.postMessage(
       {
         method: 'sort',
         src: shared.url,
         key: target.uuid,
         view: view.buffer,
+        mvp: mvpCopy.buffer,
         hashed,
         cullThreshold,
       },
-      [view.buffer]
+      [view.buffer, mvpCopy.buffer]
     );
     if (hashed && shared.loaded) target.sorted = true;
   }
@@ -567,8 +595,9 @@ function updateSplat(camera, shared, target, hashed, cullThreshold) {
 function connectSplat(shared, target) {
   if (!shared.loading) uploadAllSplats(shared);
   target.ready = false;
-  target.lastView = null;
+  target.lastMvp = null;
   target.sortedVertexCount = 0;
+  target.lastCullThreshold = null;
   target.viewport = new THREE.Vector4();
 
   const splatIndexArray = new Uint32Array(shared.bufferTextureWidth * shared.bufferTextureHeight);
@@ -594,8 +623,12 @@ function connectSplat(shared, target) {
   function listener(e) {
     if (!cancelled && target && e.data.key === target.uuid) {
       const indexes = new Uint32Array(e.data.indices);
-      geometry.attributes.splatIndex.set(indexes);
-      geometry.attributes.splatIndex.needsUpdate = true;
+      const attr = geometry.attributes.splatIndex;
+      attr.set(indexes);
+      // Upload only the visible frustum-culled slice instead of the full 1.7+ MB array
+      attr.updateRange.offset = 0;
+      attr.updateRange.count = indexes.length;
+      attr.needsUpdate = true;
       geometry.instanceCount = indexes.length;
       target.ready = true;
     }
@@ -823,23 +856,24 @@ function pushSogChunk(shared, startIndex, vertexCount) {
 
     const cOff = i * 4;
     centers[cOff + 0] = cx;
-    centers[cOff + 1] = cy;
+    centers[cOff + 1] = -cy;
     centers[cOff + 2] = cz;
-    centers[cOff + 3] = (Math.max(sx, sy, sz) * alphaByte) / 255.0;
+    centers[cOff + 3] = alphaByte < 2 ? 0 : (Math.max(sx, sy, sz) * alphaByte) / 255.0;
   }
 
   uploadTextureRows(shared, vertexCount);
   return centers;
 }
 
-function pushSplatBuffer(shared, buffer, vertexCount) {
+function pushSplatBuffer(shared, buffer, byteOffset, vertexCount) {
   if (shared.loadedVertexCount + vertexCount > shared.maxVertexes) {
     vertexCount = shared.maxVertexes - shared.loadedVertexCount;
   }
   if (vertexCount <= 0) throw new Error('Failed to parse splat buffer');
 
-  const u_buffer = new Uint8Array(buffer);
-  const f_buffer = new Float32Array(buffer);
+  // Zero-copy views directly over the fetched ArrayBuffer
+  const u_buffer = new Uint8Array(buffer, byteOffset, vertexCount * 32);
+  const f_buffer = new Float32Array(buffer, byteOffset, vertexCount * 8);
   const centers = new Float32Array(vertexCount * 4);
   const covAndColorData_uint8 = new Uint8Array(shared.covAndColorData.buffer);
   const covAndColorData_int16 = new Int16Array(shared.covAndColorData.buffer);
@@ -895,11 +929,12 @@ function pushSplatBuffer(shared, buffer, vertexCount) {
     covAndColorData_uint8[destOffset + 2] = u_buffer[32 * i + 24 + 2];
     covAndColorData_uint8[destOffset + 3] = u_buffer[32 * i + 24 + 3];
 
+    const alphaByte = u_buffer[32 * i + 24 + 3];
     const cOff = i * 4;
     centers[cOff + 0] = center.x;
-    centers[cOff + 1] = center.y;
+    centers[cOff + 1] = -center.y;
     centers[cOff + 2] = center.z;
-    centers[cOff + 3] = (Math.max(scale.x, scale.y, scale.z) * u_buffer[32 * i + 24 + 3]) / 255.0;
+    centers[cOff + 3] = alphaByte < 2 ? 0 : (Math.max(scale.x, scale.y, scale.z) * alphaByte) / 255.0;
   }
 
   uploadTextureRows(shared, vertexCount);

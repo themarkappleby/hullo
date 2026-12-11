@@ -39,6 +39,7 @@ export default function LocalParticipant({
   const controlsEl = useRef(null)
   const playerVelocity = useMemo(() => new Vector3(), [])
   const playerDirection = useMemo(() => new Vector3(), [])
+  const deltaPosition = useMemo(() => new Vector3(), [])
   const dragEuler = useMemo(() => new Euler(0, 0, 0, 'YXZ'), [])
   const raycaster = useMemo(() => new Raycaster(), [])
   const ndcVec = useMemo(() => new Vector2(), [])
@@ -49,6 +50,8 @@ export default function LocalParticipant({
   const dragMovedRef = useRef(0)
   const lastPointerRef = useRef({ x: 0, y: 0 })
   const pointerPosRef = useRef({ x: 0, y: 0, inside: false })
+  const hoverDirtyRef = useRef(false)
+  const lastCursorRef = useRef('')
   const lastEmitTime = useRef(0)
   const lastEmitted = useRef(null)
   const clockRef = useRef(0)
@@ -155,18 +158,10 @@ export default function LocalParticipant({
   useEffect(() => {
     const domElement = gl.domElement
 
-    const updateHover = (clientX, clientY) => {
-      if (navigationMode !== 'click') return
-      const target = pickFloorTarget(clientX, clientY)
-      if (target) {
-        hoverRef.current.active = true
-        hoverRef.current.x = target.x
-        hoverRef.current.y = target.y
-        hoverRef.current.z = target.z
-        domElement.style.cursor = 'pointer'
-      } else {
-        hoverRef.current.active = false
-        domElement.style.cursor = 'grab'
+    const setCursor = (next) => {
+      if (lastCursorRef.current !== next) {
+        lastCursorRef.current = next
+        domElement.style.cursor = next
       }
     }
 
@@ -185,7 +180,7 @@ export default function LocalParticipant({
 
       if (!isDraggingRef.current) {
         if (navigationMode === 'click' && pointerPosRef.current.inside) {
-          updateHover(e.clientX, e.clientY)
+          hoverDirtyRef.current = true
         }
         return
       }
@@ -198,7 +193,8 @@ export default function LocalParticipant({
       if (navigationMode === 'click') {
         if (dragMovedRef.current < DRAG_THRESHOLD_PX) return
         hoverRef.current.active = false
-        domElement.style.cursor = 'grabbing'
+        hoverDirtyRef.current = false
+        setCursor('grabbing')
         onClickModeInteract?.()
         // Grab-and-drag convention: dragging right pulls the scene right (panning view left)
         dragEuler.setFromQuaternion(camera.quaternion)
@@ -244,10 +240,10 @@ export default function LocalParticipant({
           }
         }
         if (pointerPosRef.current.inside) {
-          updateHover(pointerPosRef.current.x, pointerPosRef.current.y)
+          hoverDirtyRef.current = true
         } else {
           hoverRef.current.active = false
-          domElement.style.cursor = 'grab'
+          setCursor('grab')
         }
       }
     }
@@ -257,12 +253,13 @@ export default function LocalParticipant({
       pointerPosRef.current.x = e.clientX
       pointerPosRef.current.y = e.clientY
       if (!isDraggingRef.current && navigationMode === 'click') {
-        updateHover(e.clientX, e.clientY)
+        hoverDirtyRef.current = true
       }
     }
 
     const onPointerLeave = () => {
       pointerPosRef.current.inside = false
+      hoverDirtyRef.current = false
       if (!isDraggingRef.current) {
         hoverRef.current.active = false
       }
@@ -368,7 +365,7 @@ export default function LocalParticipant({
     } else if (!onFloor) {
       vel.y -= GRAVITY * delta
     }
-    const deltaPosition = vel.clone().multiplyScalar(delta)
+    deltaPosition.copy(vel).multiplyScalar(delta)
     cap.translate(deltaPosition)
     onFloor = playerCollisions(cap, oct, vel)
     cam.position.copy(cap.end)
@@ -427,16 +424,30 @@ export default function LocalParticipant({
     }
     teleportPlayerIfOob(activeCam, capsule, playerVelocity)
 
-    // Keep hover ring synced if camera is gliding while mouse sits stationary over the canvas
-    if (isGliding && pointerPosRef.current.inside && !isDraggingRef.current) {
+    // Run Point & Click floor raycast at most once per animation frame (not on every raw pointermove)
+    if (
+      navigationMode === 'click' &&
+      pointerPosRef.current.inside &&
+      !isDraggingRef.current &&
+      (hoverDirtyRef.current || isGliding)
+    ) {
+      hoverDirtyRef.current = false
       const target = pickFloorTarget(pointerPosRef.current.x, pointerPosRef.current.y)
       if (target) {
         hoverRef.current.active = true
         hoverRef.current.x = target.x
         hoverRef.current.y = target.y
         hoverRef.current.z = target.z
+        if (lastCursorRef.current !== 'pointer') {
+          lastCursorRef.current = 'pointer'
+          gl.domElement.style.cursor = 'pointer'
+        }
       } else {
         hoverRef.current.active = false
+        if (lastCursorRef.current !== 'grab') {
+          lastCursorRef.current = 'grab'
+          gl.domElement.style.cursor = 'grab'
+        }
       }
     }
 
